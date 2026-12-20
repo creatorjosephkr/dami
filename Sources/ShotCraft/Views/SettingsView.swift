@@ -34,11 +34,16 @@ struct SettingsView: View {
         .frame(width: 520, height: 470)
         .padding()
         .background(theme.windowBackground)
+        .background(AccentScrollApplier(accentColor: theme.accent))
         .preferredColorScheme(theme.mode.colorScheme)
         .tint(theme.accent)
         .onChange(of: settings.model.appTheme) { _, newTheme in
+            let palette = AppThemePalette.current(newTheme)
             for window in NSApp.windows {
                 window.appearance = NSAppearance(named: newTheme.nsAppearanceName)
+                if window.title.contains("Screen Shot") {
+                    window.backgroundColor = palette.headerBackground
+                }
             }
         }
     }

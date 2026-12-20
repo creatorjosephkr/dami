@@ -63,6 +63,7 @@ final class EditorViewModel: ObservableObject {
     // Undo / Redo stacks
     private var undoStack: [CanvasDocument] = []
     private var redoStack: [CanvasDocument] = []
+    private var copiedLayers: [CanvasLayer] = []
     private let maxUndoCount = 40
 
     private var overlayCoordinator: CaptureOverlayCoordinator?
@@ -564,7 +565,84 @@ final class EditorViewModel: ObservableObject {
         showStatus("이미지 자르기 완료 (\(Int(newW)) × \(Int(newH)) px)")
     }
 
-    // MARK: - Copy & Save
+    // MARK: - Copy / Cut / Paste & Save
+
+    func copyAction() {
+        if !selectedLayerIDs.isEmpty {
+            copiedLayers = document.layers.filter { selectedLayerIDs.contains($0.id) }
+        }
+        // Always copy current rendered canvas image to system clipboard (PNG preserving transparency)
+        ExportService.copyToClipboard(document: document, settings: settings)
+        if !selectedLayerIDs.isEmpty {
+            showStatus("선택 개체 및 현재 캔버스가 복사되었습니다.")
+        } else {
+            showStatus("현재 캔버스가 클립보드에 복사되었습니다.")
+        }
+    }
+
+    func cutSelectedLayers() {
+        guard !selectedLayerIDs.isEmpty else { return }
+        copiedLayers = document.layers.filter { selectedLayerIDs.contains($0.id) }
+        deleteSelectedLayers()
+        showStatus("선택 개체를 잘라냈습니다.")
+    }
+
+    func pasteAction() {
+        // Prefer pasting in-app copied layers if present
+        if !copiedLayers.isEmpty {
+            pushUndoSnapshot()
+            var newIDs: Set<UUID> = []
+            var nextCopied: [CanvasLayer] = []
+            for layer in copiedLayers {
+                let copy = CanvasLayer(
+                    frame: layer.frame.offsetBy(dx: 20, dy: 20),
+                    startPoint: layer.startPoint.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
+                    endPoint: layer.endPoint.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
+                    controlPoints: layer.controlPoints?.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
+                    handleOffsets: layer.handleOffsets,
+                    rotation: layer.rotation,
+                    opacity: layer.opacity,
+                    content: layer.content
+                )
+                document.layers.append(copy)
+                newIDs.insert(copy.id)
+                nextCopied.append(copy)
+            }
+            copiedLayers = nextCopied
+            selectedLayerIDs = newIDs
+            showStatus("개체를 붙여넣었습니다.")
+            return
+        }
+
+        // Otherwise check system clipboard for an image
+        let pb = NSPasteboard.general
+        if let image = NSImage(pasteboard: pb) {
+            pushUndoSnapshot()
+            if document.baseImage == nil {
+                var newDoc = CanvasDocument(contentSize: image.size, baseImage: image)
+                newDoc.baseShadow = settings.model.defaultWindowShadow
+                newDoc.baseBorder = settings.model.defaultRegionBorder
+                newDoc.showWatermark = false
+                document = newDoc
+            } else {
+                let baseW = max(200, document.contentSize.width)
+                let targetW = min(image.size.width, baseW * 0.7)
+                let ratio = image.size.height / max(1, image.size.width)
+                let size = CGSize(width: max(40, targetW), height: max(40, targetW * ratio))
+                let origin = CGPoint(
+                    x: document.canvasSize.width / 2 - size.width / 2,
+                    y: document.canvasSize.height / 2 - size.height / 2
+                )
+                let layer = CanvasLayer(
+                    frame: CGRect(origin: origin, size: size),
+                    content: .image(image, border: .none, shadow: .none)
+                )
+                document.layers.append(layer)
+                selectedLayerIDs = [layer.id]
+            }
+            showStatus("클립보드 이미지를 붙여넣었습니다.")
+        }
+    }
 
     func copyToClipboard() {
         ExportService.copyToClipboard(document: document, settings: settings)

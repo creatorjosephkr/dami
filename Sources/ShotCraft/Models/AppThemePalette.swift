@@ -41,11 +41,18 @@ struct AppThemePalette {
             : Color(red: 0.965, green: 0.945, blue: 0.985) // soft lavender cream
     }
 
-    /// Sidebar & Inspector panel background
+    /// Title bar header background (slightly deeper than sidebars/toolbar)
+    var headerBackground: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.11, green: 0.11, blue: 0.125, alpha: 1.0)
+            : NSColor(srgbRed: 0.895, green: 0.865, blue: 0.935, alpha: 1.0)
+    }
+
+    /// Sidebar & Inspector panel background (slightly deeper so white card sections pop)
     var panelBackground: Color {
         isDark
-            ? Color(nsColor: .controlBackgroundColor)
-            : Color(red: 0.988, green: 0.976, blue: 0.996) // warm ivory-lavender
+            ? Color(red: 0.145, green: 0.145, blue: 0.16)
+            : Color(red: 0.945, green: 0.922, blue: 0.968) // slightly deeper lavender-gray
     }
 
     /// Subtle elevated card/control surface
@@ -142,5 +149,83 @@ struct AppThemePalette {
 
     static func current(_ mode: AppThemeMode) -> AppThemePalette {
         AppThemePalette(mode: mode)
+    }
+}
+
+/// Custom NSScroller drawing a crisp rounded pill knob in the active theme accent color.
+final class AccentScroller: NSScroller {
+    var knobTintColor: NSColor = NSColor(srgbRed: 0.54, green: 0.39, blue: 0.86, alpha: 1.0)
+
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
+
+    override func drawKnob() {
+        let knobRect = rect(for: .knob).insetBy(dx: 2, dy: 2)
+        guard knobRect.width > 1, knobRect.height > 1 else { return }
+        let radius = min(knobRect.width, knobRect.height) / 2.0
+        let path = NSBezierPath(roundedRect: knobRect, xRadius: radius, yRadius: radius)
+        knobTintColor.withAlphaComponent(0.78).setFill()
+        path.fill()
+    }
+}
+
+/// Attaches AccentScroller to all NSScrollViews inside the hosting SwiftUI subtree.
+struct AccentScrollApplier: NSViewRepresentable {
+    let accentColor: Color
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async {
+            apply(from: v)
+        }
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            apply(from: nsView)
+        }
+    }
+
+    private func apply(from view: NSView) {
+        let nsColor = NSColor(accentColor)
+        if let scroll = view.enclosingScrollView {
+            Self.configure(scrollView: scroll, color: nsColor)
+        }
+        if let root = view.window?.contentView {
+            Self.configureTree(root, color: nsColor)
+        }
+    }
+
+    static func configureTree(_ view: NSView, color: NSColor) {
+        if let scroll = view as? NSScrollView {
+            configure(scrollView: scroll, color: color)
+        }
+        for sub in view.subviews {
+            configureTree(sub, color: color)
+        }
+    }
+
+    static func configure(scrollView: NSScrollView, color: NSColor) {
+        scrollView.scrollerStyle = .overlay
+        if let hs = scrollView.horizontalScroller as? AccentScroller {
+            if hs.knobTintColor != color {
+                hs.knobTintColor = color
+                hs.needsDisplay = true
+            }
+        } else {
+            let hs = AccentScroller()
+            hs.knobTintColor = color
+            scrollView.horizontalScroller = hs
+        }
+        if let vs = scrollView.verticalScroller as? AccentScroller {
+            if vs.knobTintColor != color {
+                vs.knobTintColor = color
+                vs.needsDisplay = true
+            }
+        } else {
+            let vs = AccentScroller()
+            vs.knobTintColor = color
+            scrollView.verticalScroller = vs
+        }
     }
 }

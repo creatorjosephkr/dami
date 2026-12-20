@@ -793,6 +793,7 @@ private struct EmbeddedFontPickerButton: View {
             .padding(14)
             .frame(width: 420, height: 480)
             .background(panelBackground)
+            .background(AccentScrollApplier(accentColor: highlightBlue))
             .preferredColorScheme(.dark)
         }
     }

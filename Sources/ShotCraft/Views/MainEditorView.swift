@@ -8,6 +8,8 @@ struct MainEditorView: View {
     @State private var canvasViewportSize: CGSize = .zero
     @State private var hoveredTool: ToolKind?
     @State private var isHoveringSidebarToggle = false
+    @State private var isHoveringUndo = false
+    @State private var isHoveringRedo = false
     @State private var showSponsorSheet = false
 
     private var theme: AppThemePalette { .current(settings.model.appTheme) }
@@ -60,6 +62,7 @@ struct MainEditorView: View {
             }
         }
         .background(theme.windowBackground)
+        .background(AccentScrollApplier(accentColor: theme.accent))
         .preferredColorScheme(theme.mode.colorScheme)
         .tint(theme.accent)
         .sheet(isPresented: $viewModel.showDisplayPicker) {
@@ -200,20 +203,64 @@ struct MainEditorView: View {
 
             Spacer()
 
-            // Undo / Redo
-            Button { viewModel.undo() } label: {
-                Image(systemName: "arrow.uturn.backward")
-            }
-            .buttonStyle(.borderless)
-            .disabled(!viewModel.canUndo)
-            .keyboardShortcut("z", modifiers: .command)
+            // Undo / Redo tools with instant tooltips
+            HStack(spacing: 2) {
+                Button { viewModel.undo() } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 30, height: 30)
+                        .background(isHoveringUndo && viewModel.canUndo ? theme.buttonBackground : Color.clear)
+                        .cornerRadius(6)
+                        .opacity(viewModel.canUndo ? 1.0 : 0.35)
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.canUndo)
+                .keyboardShortcut("z", modifiers: .command)
+                .onHover { isHoveringUndo = $0 }
+                .overlay(alignment: .bottom) {
+                    if isHoveringUndo {
+                        Text("되돌리기 (⌘Z)")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.84))
+                            .cornerRadius(5)
+                            .fixedSize()
+                            .offset(y: 26)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .zIndex(isHoveringUndo ? 100 : 0)
 
-            Button { viewModel.redo() } label: {
-                Image(systemName: "arrow.uturn.forward")
+                Button { viewModel.redo() } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 30, height: 30)
+                        .background(isHoveringRedo && viewModel.canRedo ? theme.buttonBackground : Color.clear)
+                        .cornerRadius(6)
+                        .opacity(viewModel.canRedo ? 1.0 : 0.35)
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.canRedo)
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .onHover { isHoveringRedo = $0 }
+                .overlay(alignment: .bottom) {
+                    if isHoveringRedo {
+                        Text("다시 실행 (⇧⌘Z)")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.84))
+                            .cornerRadius(5)
+                            .fixedSize()
+                            .offset(y: 26)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .zIndex(isHoveringRedo ? 100 : 0)
             }
-            .buttonStyle(.borderless)
-            .disabled(!viewModel.canRedo)
-            .keyboardShortcut("z", modifiers: [.command, .shift])
 
             // Zoom
             HStack(spacing: 4) {
@@ -299,7 +346,7 @@ struct MainEditorView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(theme.barBackground)
+        .background(theme.panelBackground)
         .zIndex(100)
     }
 

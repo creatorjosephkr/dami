@@ -9,6 +9,9 @@ extension NSPasteboard.PasteboardType {
 struct StampPanelView: View {
     @ObservedObject var viewModel: EditorViewModel
     @ObservedObject var iconStore = CustomIconStore.shared
+    @ObservedObject var settings = AppSettings.shared
+
+    private var theme: AppThemePalette { .current(settings.model.appTheme) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -16,26 +19,30 @@ struct StampPanelView: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(.secondary)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 50))], spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 34))], spacing: 2) {
                 ForEach(StampKind.allCases) { kind in
+                    let isSelected = viewModel.selectedTool == .stamp && viewModel.activeStampKind == kind
                     Button {
                         viewModel.activeStampKind = kind
                         viewModel.selectedTool = .stamp
                     } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: stampIcon(for: kind))
-                                .font(.system(size: 22))
-                            Text(kind.displayName)
-                                .font(.system(size: 10))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .background(viewModel.selectedTool == .stamp && viewModel.activeStampKind == kind ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.08))
-                        .cornerRadius(7)
+                        Image(systemName: stampIcon(for: kind))
+                            .font(.system(size: 19))
+                            .foregroundColor(theme.accent)
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(isSelected ? theme.accent.opacity(0.16) : Color.clear)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(isSelected ? theme.accent.opacity(0.7) : Color.clear, lineWidth: 1.2)
+                            )
+                            .cornerRadius(6)
                     }
                     .buttonStyle(.plain)
                 }
             }
+            .padding(6)
+            .background(Color.white)
+            .cornerRadius(8)
 
             HStack {
                 Text("다음 숫자")
@@ -148,7 +155,7 @@ private struct CustomIconCell: View {
         }
         .frame(maxWidth: .infinity, minHeight: 50)
         .padding(3)
-        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.black.opacity(0.05))
+        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
         .cornerRadius(6)
         .overlay(
             RoundedRectangle(cornerRadius: 6)

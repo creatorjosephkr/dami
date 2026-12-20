@@ -14,6 +14,14 @@ struct CanvasEditorView: NSViewRepresentable {
 
         scrollView.hasHorizontalScroller = true
         scrollView.hasVerticalScroller = true
+        scrollView.scrollerStyle = .overlay
+        let accentNS = NSColor(AppThemePalette.current(settings.model.appTheme).accent)
+        let hScroller = AccentScroller()
+        hScroller.knobTintColor = accentNS
+        let vScroller = AccentScroller()
+        vScroller.knobTintColor = accentNS
+        scrollView.horizontalScroller = hScroller
+        scrollView.verticalScroller = vScroller
         scrollView.allowsMagnification = true
         scrollView.minMagnification = 0.25
         scrollView.maxMagnification = 4.0
@@ -28,7 +36,17 @@ struct CanvasEditorView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let canvasView = context.coordinator.canvasView else { return }
         _ = settings.model.watermark
+        _ = settings.model.appTheme
         _ = viewModel.document.layers
+        let accentNS = NSColor(AppThemePalette.current(settings.model.appTheme).accent)
+        if let hs = scrollView.horizontalScroller as? AccentScroller, hs.knobTintColor != accentNS {
+            hs.knobTintColor = accentNS
+            hs.needsDisplay = true
+        }
+        if let vs = scrollView.verticalScroller as? AccentScroller, vs.knobTintColor != accentNS {
+            vs.knobTintColor = accentNS
+            vs.needsDisplay = true
+        }
         _ = viewModel.curvedArrowEditMode
         _ = (viewModel.cropTop, viewModel.cropBottom, viewModel.cropLeft, viewModel.cropRight)
         let bgMode = settings.model.canvasBackground
@@ -442,6 +460,33 @@ final class EditorCanvasNSView: NSView {
         return nil
     }
 
+    private func hitTestShapeBorder(at point: CGPoint, in layer: CanvasLayer) -> Bool {
+        guard case .shape(let p) = layer.content else { return false }
+        let tol = max(8 / zoom, CGFloat(p.strokeWidth) * 0.85)
+        switch p.kind {
+        case .rectangle:
+            let f = layer.frame
+            let outer = f.insetBy(dx: -tol, dy: -tol)
+            let inner = f.insetBy(dx: tol, dy: tol)
+            return outer.contains(point) && (inner.isNull || !inner.contains(point))
+        case .ellipse:
+            let f = layer.frame
+            let rx = max(1, f.width / 2), ry = max(1, f.height / 2)
+            let dx = (point.x - f.midX) / rx
+            let dy = (point.y - f.midY) / ry
+            let dist = hypot(dx, dy)
+            let relTol = Double(tol / min(rx, ry))
+            return abs(Double(dist) - 1.0) <= relTol
+        case .line, .arrow:
+            let s = layer.startPoint ?? CGPoint(x: layer.frame.minX, y: layer.frame.minY)
+            let e = layer.endPoint ?? CGPoint(x: layer.frame.maxX, y: layer.frame.maxY)
+            return distanceToSegment(pt: point, a: s, b: e) <= tol
+        case .curvedArrow:
+            guard let pts = layer.controlPoints, pts.count >= 2 else { return false }
+            return closestCurveSegment(to: point, controlPoints: pts).distance <= tol
+        }
+    }
+
     private func hitTestLayer(at point: CGPoint) -> CanvasLayer? {
         for layer in viewModel.document.layers.reversed() {
             if case .shape(let p) = layer.content {
@@ -631,15 +676,47 @@ final class EditorCanvasNSView: NSView {
             }
             return
         }
-        if viewModel.selectedTool == .select,
+        let isShapeOrSelect = viewModel.selectedTool == .select ||
+            viewModel.selectedTool == .rectangle ||
+            viewModel.selectedTool == .ellipse ||
+            viewModel.selectedTool == .line ||
+            viewModel.selectedTool == .arrow ||
+            viewModel.selectedTool == .curvedArrow ||
+            viewModel.selectedTool == .mosaic
+
+        if isShapeOrSelect,
            viewModel.selectedLayerIDs.count == 1,
            let layer = viewModel.primarySelectedLayer {
-            if hitTestHandle(at: pt, in: layer) != nil {
+            if let handle = hitTestHandle(at: pt, in: layer) {
+                switch handle {
+                case .topLeft, .bottomRight:
+                    Self.diagonalNWSECursor.set()
+                case .topRight, .bottomLeft:
+                    Self.diagonalNESWCursor.set()
+                }
+                return
+            }
+            if hitTestEndpointIndex(at: pt, in: layer) != nil {
                 NSCursor.crosshair.set()
                 return
             }
-            if hitTestRotationZone(at: pt, in: layer) {
+            if case .shape(let p) = layer.content, p.kind == .curvedArrow {
+                if let selIdx = selectedAnchorIndex,
+                   hitTestBezierHandle(at: pt, in: layer, anchorIndex: selIdx) != nil {
+                    NSCursor.crosshair.set()
+                    return
+                }
+                if hitTestAnchorIndex(at: pt, in: layer) != nil {
+                    NSCursor.crosshair.set()
+                    return
+                }
+            }
+            if viewModel.selectedTool == .select && hitTestRotationZone(at: pt, in: layer) {
                 Self.rotationCursor.set()
+                return
+            }
+            if hitTestShapeBorder(at: pt, in: layer) {
+                Self.moveCursor.set()
                 return
             }
             NSCursor.arrow.set()
@@ -662,6 +739,68 @@ final class EditorCanvasNSView: NSView {
             return Self.diagonalNESWCursor
         }
     }
+
+    private static let moveCursor: NSCursor = {
+        let size = NSSize(width: 20, height: 20)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        guard let cg = NSGraphicsContext.current?.cgContext else {
+            image.unlockFocus()
+            return .crosshair
+        }
+        cg.translateBy(x: size.width / 2, y: size.height / 2)
+
+        // 4-way cross-arrow polygon
+        let arm: CGFloat = 7.5
+        let shaft: CGFloat = 1.15
+        let head: CGFloat = 3.2
+        let headBack: CGFloat = 4.5
+
+        let path = CGMutablePath()
+        // Up arrow
+        path.move(to: CGPoint(x: 0, y: arm))
+        path.addLine(to: CGPoint(x: head, y: headBack))
+        path.addLine(to: CGPoint(x: shaft, y: headBack))
+        path.addLine(to: CGPoint(x: shaft, y: shaft))
+        // Right arrow
+        path.addLine(to: CGPoint(x: headBack, y: shaft))
+        path.addLine(to: CGPoint(x: headBack, y: head))
+        path.addLine(to: CGPoint(x: arm, y: 0))
+        path.addLine(to: CGPoint(x: headBack, y: -head))
+        path.addLine(to: CGPoint(x: headBack, y: -shaft))
+        path.addLine(to: CGPoint(x: shaft, y: -shaft))
+        // Down arrow
+        path.addLine(to: CGPoint(x: shaft, y: -headBack))
+        path.addLine(to: CGPoint(x: head, y: -headBack))
+        path.addLine(to: CGPoint(x: 0, y: -arm))
+        path.addLine(to: CGPoint(x: -head, y: -headBack))
+        path.addLine(to: CGPoint(x: -shaft, y: -headBack))
+        path.addLine(to: CGPoint(x: -shaft, y: -shaft))
+        // Left arrow
+        path.addLine(to: CGPoint(x: -headBack, y: -shaft))
+        path.addLine(to: CGPoint(x: -headBack, y: -head))
+        path.addLine(to: CGPoint(x: -arm, y: 0))
+        path.addLine(to: CGPoint(x: -headBack, y: head))
+        path.addLine(to: CGPoint(x: -headBack, y: shaft))
+        path.addLine(to: CGPoint(x: -shaft, y: shaft))
+        // Back to Up
+        path.addLine(to: CGPoint(x: -shaft, y: headBack))
+        path.addLine(to: CGPoint(x: -head, y: headBack))
+        path.closeSubpath()
+
+        cg.addPath(path)
+        cg.setStrokeColor(NSColor.white.cgColor)
+        cg.setLineWidth(2.0)
+        cg.setLineJoin(.round)
+        cg.strokePath()
+
+        cg.addPath(path)
+        cg.setFillColor(NSColor.black.cgColor)
+        cg.fillPath()
+
+        image.unlockFocus()
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }()
 
     private static let diagonalNWSECursor: NSCursor = makeDiagonalCursor(nwToSE: true)
     private static let diagonalNESWCursor: NSCursor = makeDiagonalCursor(nwToSE: false)
@@ -908,7 +1047,55 @@ final class EditorCanvasNSView: NSView {
             }
             needsDisplay = true
         } else {
-            // Shape or Mosaic creation
+            // Even while a shape drawing tool is active, allow grabbing handles of the currently selected shape
+            if viewModel.selectedLayerIDs.count == 1,
+               let layer = viewModel.primarySelectedLayer {
+                if case .shape(let p) = layer.content, p.kind == .curvedArrow {
+                    if let selIdx = selectedAnchorIndex,
+                       let hitHandle = hitTestBezierHandle(at: pt, in: layer, anchorIndex: selIdx) {
+                        activeBezierHandle = hitHandle
+                        viewModel.pushUndoSnapshot()
+                        pushedUndoForDrag = true
+                        return
+                    }
+                    if let anchorIdx = hitTestAnchorIndex(at: pt, in: layer) {
+                        selectedAnchorIndex = anchorIdx
+                        activeAnchorIndex = anchorIdx
+                        viewModel.pushUndoSnapshot()
+                        pushedUndoForDrag = true
+                        needsDisplay = true
+                        return
+                    }
+                }
+                if let endIdx = hitTestEndpointIndex(at: pt, in: layer) {
+                    activeEndpointIndex = endIdx
+                    viewModel.pushUndoSnapshot()
+                    pushedUndoForDrag = true
+                    return
+                }
+                if let handle = hitTestHandle(at: pt, in: layer) {
+                    activeResizeHandle = handle
+                    initialLayerFrames = [layer.id: layer.frame]
+                    if let sp = layer.startPoint, let ep = layer.endPoint {
+                        initialLinePoints = [layer.id: (sp, ep)]
+                    }
+                    return
+                }
+                if hitTestShapeBorder(at: pt, in: layer) {
+                    isDraggingSelection = true
+                    initialLayerFrames = [layer.id: layer.frame]
+                    initialLinePoints = [:]
+                    initialControlPoints = [:]
+                    if let sp = layer.startPoint, let ep = layer.endPoint {
+                        initialLinePoints[layer.id] = (sp, ep)
+                    }
+                    if let pts = layer.controlPoints {
+                        initialControlPoints[layer.id] = pts
+                    }
+                    return
+                }
+            }
+            // Otherwise draw a new shape
             isCreatingLayer = true
             needsDisplay = true
         }
@@ -1425,6 +1612,42 @@ final class EditorCanvasNSView: NSView {
             return
         }
         super.scrollWheel(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Never hijack standard shortcuts while user is typing in an Inspector text field
+        if window?.firstResponder is NSTextView {
+            return super.performKeyEquivalent(with: event)
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        if flags == .command {
+            switch key {
+            case "c":
+                viewModel.copyAction()
+                return true
+            case "v":
+                viewModel.pasteAction()
+                needsDisplay = true
+                return true
+            case "x":
+                viewModel.cutSelectedLayers()
+                needsDisplay = true
+                return true
+            case "z":
+                viewModel.undo()
+                needsDisplay = true
+                return true
+            default:
+                break
+            }
+        } else if flags == [.command, .shift] && key == "z" {
+            viewModel.redo()
+            needsDisplay = true
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func keyDown(with event: NSEvent) {

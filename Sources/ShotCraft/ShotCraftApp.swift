@@ -99,7 +99,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         window.title = "담이 (Dami) - Mac OS Screen Shot"
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
+        let currentTheme = AppSettings.shared.model.appTheme
+        window.appearance = NSAppearance(named: currentTheme.nsAppearanceName)
+        window.titlebarAppearsTransparent = false
+        window.backgroundColor = AppThemePalette.current(currentTheme).headerBackground
         window.contentView = hosting
         window.center()
 
