@@ -2,15 +2,18 @@ import SwiftUI
 
 struct QuickCaptureBarView: View {
     @ObservedObject var viewModel: EditorViewModel
+    @ObservedObject var settings = AppSettings.shared
     let onOpenEditor: () -> Void
     let onOpenSettings: () -> Void
+
+    private var theme: AppThemePalette { .current(settings.model.appTheme) }
 
     var body: some View {
         HStack(spacing: 6) {
             // Subtle drag grip handle
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.secondary.opacity(0.65))
+                .foregroundColor(theme.secondaryText.opacity(0.8))
                 .frame(width: 14, height: 34)
                 .help("드래그하여 이동")
 
@@ -38,22 +41,24 @@ struct QuickCaptureBarView: View {
             } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(.primary.opacity(0.9))
+                    .foregroundColor(theme.primaryText)
                     .frame(width: 34, height: 34)
-                    .background(Color.secondary.opacity(0.18))
+                    .background(theme.buttonBackground)
                     .cornerRadius(8)
             }
             .buttonStyle(.plain)
             .help("설정")
 
             Button {
-                NSApp.terminate(nil)
+                if viewModel.confirmCloseEditor() {
+                    NSApp.terminate(nil)
+                }
             } label: {
                 Image(systemName: "power")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.red.opacity(0.9))
+                    .foregroundColor(theme.coralAccent)
                     .frame(width: 34, height: 34)
-                    .background(Color.red.opacity(0.14))
+                    .background(theme.coralAccent.opacity(0.14))
                     .cornerRadius(8)
             }
             .buttonStyle(.plain)
@@ -64,18 +69,19 @@ struct QuickCaptureBarView: View {
         .padding(.vertical, 8)
         .background(
             ZStack {
-                Color(nsColor: .windowBackgroundColor)
+                theme.barBackground
                 WindowDragArea()
             }
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                .stroke(theme.border, lineWidth: 1)
                 .allowsHitTesting(false)
         )
         .cornerRadius(12)
         .fixedSize()
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(theme.mode.colorScheme)
+        .tint(theme.accent)
         .onAppear {
             onOpenEditorBind()
         }
@@ -93,9 +99,10 @@ struct QuickCaptureBarView: View {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
             }
+            .foregroundColor(theme.primaryText)
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(Color.secondary.opacity(0.18))
+            .background(theme.buttonBackground)
             .cornerRadius(8)
         }
         .buttonStyle(.plain)

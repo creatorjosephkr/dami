@@ -22,6 +22,14 @@ if [ -f "assets/AppIcon.icns" ]; then
     cp -f "assets/AppIcon.icns" "${RESOURCES}/AppIcon.icns"
 fi
 
+# Bundle sponsor assets
+if [ -d "spon" ]; then
+    mkdir -p "${RESOURCES}/Spon"
+    cp -f spon/spon.svg "${RESOURCES}/Spon/" 2>/dev/null || true
+    cp -f spon/kakaobank.png "${RESOURCES}/Spon/" 2>/dev/null || true
+    cp -f spon/paypal.png "${RESOURCES}/Spon/" 2>/dev/null || true
+fi
+
 # Bundle embedded fonts referenced by fonts.md (skip zip archives)
 if [ -d "fonts" ]; then
     mkdir -p "${RESOURCES}/Fonts"
@@ -83,6 +91,8 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
 </dict>
 </plist>
 EOF
+
+xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
 
 CERT_NAME="ShotCraft Local Dev"
 if security find-certificate -c "${CERT_NAME}" "${HOME}/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then

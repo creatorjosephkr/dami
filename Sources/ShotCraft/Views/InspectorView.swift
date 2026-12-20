@@ -7,6 +7,8 @@ struct InspectorView: View {
     @ObservedObject var settings = AppSettings.shared
     @State private var isWatermarkSettingsExpanded = false
 
+    private var theme: AppThemePalette { .current(settings.model.appTheme) }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -26,7 +28,7 @@ struct InspectorView: View {
             .padding(12)
         }
         .frame(width: 286)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(theme.panelBackground)
     }
 
     private func selectedLayerHeader(_ layer: CanvasLayer) -> some View {
@@ -832,8 +834,11 @@ private struct CompactSliderRow: View {
     let range: ClosedRange<Double>
     let onChange: (Double) -> Void
 
+    @ObservedObject private var settings = AppSettings.shared
     @State private var textValue: String = ""
     @FocusState private var isEditing: Bool
+
+    private var theme: AppThemePalette { .current(settings.model.appTheme) }
 
     private var isFractional: Bool {
         range.upperBound <= 1.5
@@ -870,17 +875,21 @@ private struct CompactSliderRow: View {
 
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.white.opacity(0.18))
+                        .fill(theme.sliderTrack)
                         .frame(height: 3)
 
                     Capsule()
-                        .fill(Color.accentColor)
+                        .fill(theme.accent)
                         .frame(width: max(0, knobX), height: 3)
 
                     Circle()
                         .fill(Color.white)
                         .frame(width: 11, height: 11)
-                        .shadow(color: .black.opacity(0.35), radius: 1, x: 0, y: 0.5)
+                        .overlay(
+                            Circle()
+                                .stroke(theme.isDark ? Color.clear : theme.accent.opacity(0.6), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.25), radius: 1.5, x: 0, y: 0.5)
                         .offset(x: knobX - 5.5)
                 }
                 .frame(maxHeight: .infinity)
@@ -905,10 +914,10 @@ private struct CompactSliderRow: View {
                 .padding(.horizontal, 5)
                 .padding(.vertical, 3)
                 .frame(width: 44)
-                .background(Color.white.opacity(0.08))
+                .background(theme.surfaceBackground)
                 .overlay(
                     RoundedRectangle(cornerRadius: 4)
-                        .stroke(isEditing ? Color.accentColor : Color.white.opacity(0.14), lineWidth: 1)
+                        .stroke(isEditing ? theme.accent : theme.border, lineWidth: 1)
                 )
                 .cornerRadius(4)
                 .focused($isEditing)

@@ -588,7 +588,7 @@ struct MosaicProperties: Codable, Equatable {
     var intensity: Double // pixel scale or blur radius
     var isEllipse: Bool
 
-    static let `default` = MosaicProperties(mode: .pixelate, intensity: 14, isEllipse: false)
+    static let `default` = MosaicProperties(mode: .pixelate, intensity: 5, isEllipse: false)
 }
 
 struct StampProperties: Codable, Equatable {

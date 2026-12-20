@@ -7,23 +7,53 @@ struct SettingsView: View {
     @ObservedObject var iconStore = CustomIconStore.shared
     @ObservedObject var updateChecker = UpdateChecker.shared
 
+    private var theme: AppThemePalette { .current(settings.model.appTheme) }
+
     var body: some View {
-        TabView {
-            generalTab
-                .tabItem { Label("일반/저장", systemImage: "gearshape") }
+        VStack(spacing: 10) {
+            TabView {
+                generalTab
+                    .tabItem { Label("일반/저장", systemImage: "gearshape") }
 
-            watermarkTab
-                .tabItem { Label("워터마크", systemImage: "signature") }
+                watermarkTab
+                    .tabItem { Label("워터마크", systemImage: "signature") }
 
-            customIconsTab
-                .tabItem { Label("사용자 아이콘", systemImage: "star.square.on.square") }
+                customIconsTab
+                    .tabItem { Label("사용자 아이콘", systemImage: "star.square.on.square") }
+            }
+
+            HStack {
+                Spacer()
+                Button("닫기") {
+                    NSApp.keyWindow?.close()
+                }
+                .keyboardShortcut(.cancelAction)
+                .buttonStyle(.borderedProminent)
+            }
         }
-        .frame(width: 520, height: 420)
+        .frame(width: 520, height: 470)
         .padding()
+        .background(theme.windowBackground)
+        .preferredColorScheme(theme.mode.colorScheme)
+        .tint(theme.accent)
+        .onChange(of: settings.model.appTheme) { _, newTheme in
+            for window in NSApp.windows {
+                window.appearance = NSAppearance(named: newTheme.nsAppearanceName)
+            }
+        }
     }
 
     private var generalTab: some View {
         Form {
+            Section("테마") {
+                Picker("앱 색상 테마", selection: $settings.model.appTheme) {
+                    ForEach(AppThemeMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
             Section("저장 및 클립보드") {
                 Toggle("캡처 시 클립보드 자동 저장 (투명도 유지 PNG)", isOn: $settings.model.autoCopyToClipboard)
                 Toggle("캡처 시 파일 자동 저장", isOn: $settings.model.autoSaveToFile)

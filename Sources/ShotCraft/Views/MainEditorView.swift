@@ -7,6 +7,10 @@ struct MainEditorView: View {
     @State private var showStampSidebar = true
     @State private var canvasViewportSize: CGSize = .zero
     @State private var hoveredTool: ToolKind?
+    @State private var isHoveringSidebarToggle = false
+    @State private var showSponsorSheet = false
+
+    private var theme: AppThemePalette { .current(settings.model.appTheme) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,7 +22,7 @@ struct MainEditorView: View {
                     StampPanelView(viewModel: viewModel)
                         .frame(width: 136)
                         .frame(maxHeight: .infinity, alignment: .top)
-                        .background(Color(nsColor: .controlBackgroundColor))
+                        .background(theme.panelBackground)
                     Divider()
                 }
 
@@ -28,6 +32,7 @@ struct MainEditorView: View {
                         if viewModel.document.baseImage == nil && viewModel.document.layers.isEmpty {
                             emptyStateView
                                 .frame(width: geo.size.width, height: geo.size.height)
+                                .background(theme.emptyCanvasBackground)
                         } else {
                             CanvasEditorView(viewModel: viewModel)
                                 .cornerRadius(8)
@@ -54,13 +59,47 @@ struct MainEditorView: View {
                 InspectorView(viewModel: viewModel)
             }
         }
+        .background(theme.windowBackground)
+        .preferredColorScheme(theme.mode.colorScheme)
+        .tint(theme.accent)
         .sheet(isPresented: $viewModel.showDisplayPicker) {
             displayPickerSheet
+        }
+        .sheet(isPresented: $showSponsorSheet) {
+            SponsorSheetView()
         }
     }
 
     private var topToolbar: some View {
         HStack(spacing: 8) {
+            // Sponsor button (leftmost before Capture menu)
+            Button {
+                showSponsorSheet = true
+            } label: {
+                if let sponImg = SponsorAssets.image(named: "spon.svg") {
+                    Image(nsImage: sponImg)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundColor(theme.primaryText)
+                        .frame(width: 24, height: 24)
+                        .frame(width: 32, height: 32)
+                        .background(theme.buttonBackground.opacity(0.6))
+                        .cornerRadius(6)
+                } else {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(theme.coralAccent)
+                        .frame(width: 32, height: 32)
+                        .background(theme.buttonBackground.opacity(0.6))
+                        .cornerRadius(6)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("후원하기")
+
+            Divider().frame(height: 18)
+
             // Capture buttons
             Menu {
                 Button("전체 화면 캡처") { viewModel.startFullScreenCaptureFlow(append: false) }
@@ -136,9 +175,28 @@ struct MainEditorView: View {
                 showStampSidebar.toggle()
             } label: {
                 Image(systemName: "sidebar.left")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 30, height: 30)
+                    .background(isHoveringSidebarToggle ? theme.buttonBackground : Color.clear)
+                    .cornerRadius(6)
             }
-            .buttonStyle(.borderless)
-            .help("스탬프/아이콘 패널 토글")
+            .buttonStyle(.plain)
+            .onHover { isHoveringSidebarToggle = $0 }
+            .overlay(alignment: .bottom) {
+                if isHoveringSidebarToggle {
+                    Text(showStampSidebar ? "스탬프/아이콘 패널 닫기" : "스탬프/아이콘 패널 열기")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.84))
+                        .cornerRadius(5)
+                        .fixedSize()
+                        .offset(y: 26)
+                        .allowsHitTesting(false)
+                }
+            }
+            .zIndex(isHoveringSidebarToggle ? 100 : 0)
 
             Spacer()
 
@@ -194,25 +252,54 @@ struct MainEditorView: View {
 
             Divider().frame(height: 18)
 
-            // Copy & Save
+            // Copy & Save & Close
             Button {
                 viewModel.copyToClipboard()
             } label: {
                 Label("복사", systemImage: "doc.on.doc")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(theme.buttonBackground)
+                    .cornerRadius(6)
             }
+            .buttonStyle(.plain)
             .keyboardShortcut("c", modifiers: [.command, .shift])
 
             Button {
                 viewModel.saveAs()
             } label: {
                 Label("저장", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(theme.accent)
+                    .cornerRadius(6)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.plain)
             .keyboardShortcut("s", modifiers: .command)
+
+            Button {
+                if let editor = NSApp.windows.first(where: { $0.title.contains("Screen Shot") }) {
+                    editor.performClose(nil)
+                } else {
+                    NSApp.keyWindow?.performClose(nil)
+                }
+            } label: {
+                Label("닫기", systemImage: "xmark")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(theme.buttonBackground)
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .help("에디터 창 닫기")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(theme.barBackground)
         .zIndex(100)
     }
 

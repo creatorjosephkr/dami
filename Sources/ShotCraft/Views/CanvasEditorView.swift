@@ -753,6 +753,31 @@ final class EditorCanvasNSView: NSView {
             return
         }
 
+        if tool == .mosaic {
+            // 1) Resize handle of currently selected mosaic
+            if viewModel.selectedLayerIDs.count == 1,
+               let layer = viewModel.primarySelectedLayer,
+               case .mosaic = layer.content,
+               let handle = hitTestHandle(at: pt, in: layer) {
+                activeResizeHandle = handle
+                initialLayerFrames = [layer.id: layer.frame]
+                return
+            }
+            // 2) Select & move ANY existing mosaic layer clicked on canvas
+            for layer in viewModel.document.layers.reversed() {
+                if case .mosaic = layer.content, layer.frame.insetBy(dx: -4, dy: -4).contains(pt) {
+                    viewModel.selectedLayerIDs = [layer.id]
+                    isDraggingSelection = true
+                    initialLayerFrames = [layer.id: layer.frame]
+                    needsDisplay = true
+                    return
+                }
+            }
+            isCreatingLayer = true
+            needsDisplay = true
+            return
+        }
+
         if tool == .select {
             // Handle Photoshop-style curved arrow pen edit modes when a single curved arrow is selected
             if viewModel.selectedLayerIDs.count == 1,

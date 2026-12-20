@@ -31,6 +31,14 @@ build_app_for_arch() {
         cp -f "assets/AppIcon.icns" "${RESOURCES}/AppIcon.icns"
     fi
 
+    # Sponsor assets
+    if [ -d "spon" ]; then
+        mkdir -p "${RESOURCES}/Spon"
+        cp -f spon/spon.svg "${RESOURCES}/Spon/" 2>/dev/null || true
+        cp -f spon/kakaobank.png "${RESOURCES}/Spon/" 2>/dev/null || true
+        cp -f spon/paypal.png "${RESOURCES}/Spon/" 2>/dev/null || true
+    fi
+
     # Embedded fonts
     if [ -d "Fonts" ]; then
         mkdir -p "${RESOURCES}/Fonts"
@@ -97,6 +105,8 @@ LOCEOF
 </dict>
 </plist>
 EOF
+
+    xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
 
     if security find-certificate -c "${CERT_NAME}" "${HOME}/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
         codesign --force --deep --sign "${CERT_NAME}" --identifier "com.shotcraft.app" "${APP_BUNDLE}"

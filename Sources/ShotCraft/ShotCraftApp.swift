@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
     let viewModel = EditorViewModel()
     var barWindow: NSWindow?
     var editorWindow: NSWindow?
@@ -88,7 +88,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         let editorView = MainEditorView(viewModel: viewModel)
             .frame(minWidth: 1080, minHeight: 640)
-            .preferredColorScheme(.dark)
         let hosting = NSHostingView(rootView: editorView)
 
         let window = NSWindow(
@@ -99,7 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         )
         window.title = "담이 (Dami) - Mac OS Screen Shot"
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.delegate = self
+        window.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
         window.contentView = hosting
         window.center()
 
@@ -116,24 +116,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
 
         let settingsView = SettingsView()
-            .preferredColorScheme(.dark)
         let hosting = NSHostingView(rootView: settingsView)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 460),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         window.title = "담이 설정"
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
         window.contentView = hosting
         window.center()
 
         settingsWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === editorWindow {
+            return viewModel.confirmCloseEditor()
+        }
+        return true
     }
 }
 
@@ -174,7 +180,9 @@ struct ShotCraftApp: App {
             }
             Divider()
             Button("앱 종료") {
-                NSApp.terminate(nil)
+                if appDelegate.viewModel.confirmCloseEditor() {
+                    NSApp.terminate(nil)
+                }
             }
         }
     }

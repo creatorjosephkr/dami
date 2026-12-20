@@ -30,7 +30,7 @@ final class EditorViewModel: ObservableObject {
     @Published var activeShapeColor: CodableColor = .red
     @Published var activeShapeWidth: Double = 4
     @Published var activeMosaicMode: MosaicMode = .pixelate
-    @Published var activeMosaicIntensity: Double = 14
+    @Published var activeMosaicIntensity: Double = 5
 
     // Crop state (insets in logical content points from each edge)
     @Published var croppingLayerID: UUID?
@@ -72,6 +72,48 @@ final class EditorViewModel: ObservableObject {
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
+    var hasContent: Bool { document.baseImage != nil || !document.layers.isEmpty }
+
+    func resetDocument() {
+        document = .empty()
+        selectedLayerIDs.removeAll()
+        croppingLayerID = nil
+        resetCropInsets()
+        selectedTool = .select
+        curvedArrowEditMode = .move
+        nextStampNumber = 1
+        zoom = 1.0
+        undoStack.removeAll()
+        redoStack.removeAll()
+        statusMessage = ""
+    }
+
+    func confirmCloseEditor() -> Bool {
+        guard hasContent else {
+            resetDocument()
+            return true
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "캡처 내용을 저장하시겠습니까?"
+        alert.informativeText = "창을 닫으면 현재 캡처와 편집 내용이 지워집니다."
+        alert.addButton(withTitle: "저장 후 닫기")
+        alert.addButton(withTitle: "저장 안 하고 닫기")
+        alert.addButton(withTitle: "취소")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            ExportService.saveWithPanel(document: document, settings: settings)
+            resetDocument()
+            return true
+        case .alertSecondButtonReturn:
+            resetDocument()
+            return true
+        default:
+            return false
+        }
+    }
 
     var primarySelectedLayer: CanvasLayer? {
         guard let first = selectedLayerIDs.first else { return nil }

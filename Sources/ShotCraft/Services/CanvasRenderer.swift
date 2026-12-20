@@ -64,21 +64,15 @@ enum CanvasRenderer {
             )
         }
 
-        // Snapshot current pixels for non-destructive mosaic/blur if needed
-        let hasMosaic = doc.layers.contains {
-            if case .mosaic = $0.content { return true }
-            return false
-        }
-
-        var snapshotForMosaic: CGImage?
-        if hasMosaic {
-            snapshotForMosaic = rep.cgImage
-        }
-
         for layer in doc.layers {
-            drawLayer(layer, cg: cg, snapshotProvider: {
-                snapshotForMosaic
-            })
+            if case .mosaic = layer.content {
+                // Flush & capture exact current rendered pixels (base + all layers below this mosaic)
+                cg.flush()
+                let snapshot = cg.makeImage()
+                drawLayer(layer, cg: cg, canvasSize: size, snapshotProvider: { snapshot })
+            } else {
+                drawLayer(layer, cg: cg, canvasSize: size)
+            }
         }
 
         // Watermark
@@ -97,6 +91,7 @@ enum CanvasRenderer {
     static func drawLayer(
         _ layer: CanvasLayer,
         cg: CGContext,
+        canvasSize: CGSize? = nil,
         snapshotProvider: (() -> CGImage?)? = nil
     ) {
         cg.saveGState()
@@ -131,7 +126,7 @@ enum CanvasRenderer {
 
         case .mosaic(let props):
             if let snapshot = snapshotProvider?() {
-                drawMosaic(props, in: layer.frame, sourceCG: snapshot, cg: cg)
+                drawMosaic(props, in: layer.frame, sourceCG: snapshot, canvasSize: canvasSize ?? CGSize(width: snapshot.width, height: snapshot.height), cg: cg)
             } else {
                 // Lightweight preview placeholder if no snapshot available
                 cg.setFillColor(NSColor.systemGray.withAlphaComponent(0.35).cgColor)
@@ -860,37 +855,52 @@ enum CanvasRenderer {
         return result
     }
 
-    private static func drawMosaic(_ props: MosaicProperties, in rect: CGRect, sourceCG: CGImage, cg: CGContext) {
+    private static func drawMosaic(_ props: MosaicProperties, in rect: CGRect, sourceCG: CGImage, canvasSize: CGSize, cg: CGContext) {
         guard rect.width > 1, rect.height > 1 else { return }
 
         let imgW = CGFloat(sourceCG.width)
         let imgH = CGFloat(sourceCG.height)
-        guard imgW > 0, imgH > 0 else { return }
+        guard imgW > 0, imgH > 0, canvasSize.width > 0, canvasSize.height > 0 else { return }
 
         let ciInput = CIImage(cgImage: sourceCG)
+        let scaleX = imgW / canvasSize.width
+        let scaleY = imgH / canvasSize.height
+
+        // Convert top-left logical rect to CoreImage bottom-left pixel rect
+        let pad = max(24, CGFloat(props.intensity) * 3.0) * max(scaleX, scaleY)
+        let pixelRect = CGRect(
+            x: rect.minX * scaleX,
+            y: (canvasSize.height - rect.maxY) * scaleY,
+            width: rect.width * scaleX,
+            height: rect.height * scaleY
+        )
+        let regionExtent = pixelRect.insetBy(dx: -pad, dy: -pad).intersection(ciInput.extent)
+        guard !regionExtent.isEmpty else { return }
+
+        let croppedInput = ciInput.cropped(to: regionExtent)
         let filtered: CIImage?
 
         switch props.mode {
         case .pixelate:
             if let filter = CIFilter(name: "CIPixellate") {
-                filter.setValue(ciInput, forKey: kCIInputImageKey)
-                filter.setValue(max(4, props.intensity), forKey: kCIInputScaleKey)
-                filtered = filter.outputImage?.cropped(to: ciInput.extent)
+                filter.setValue(croppedInput, forKey: kCIInputImageKey)
+                filter.setValue(max(4, props.intensity * Double(max(scaleX, scaleY))), forKey: kCIInputScaleKey)
+                filtered = filter.outputImage?.cropped(to: pixelRect.intersection(ciInput.extent))
             } else {
                 filtered = nil
             }
         case .blur:
             if let filter = CIFilter(name: "CIGaussianBlur") {
-                filter.setValue(ciInput.clampedToExtent(), forKey: kCIInputImageKey)
-                filter.setValue(max(2, props.intensity), forKey: kCIInputRadiusKey)
-                filtered = filter.outputImage?.cropped(to: ciInput.extent)
+                filter.setValue(croppedInput.clampedToExtent(), forKey: kCIInputImageKey)
+                filter.setValue(max(2, props.intensity * Double(max(scaleX, scaleY))), forKey: kCIInputRadiusKey)
+                filtered = filter.outputImage?.cropped(to: pixelRect.intersection(ciInput.extent))
             } else {
                 filtered = nil
             }
         }
 
         guard let outputCI = filtered,
-              let outputCG = ciContext.createCGImage(outputCI, from: ciInput.extent) else { return }
+              let outputCG = ciContext.createCGImage(outputCI, from: outputCI.extent) else { return }
 
         cg.saveGState()
         if props.isEllipse {
@@ -900,15 +910,10 @@ enum CanvasRenderer {
         }
         cg.clip()
 
-        let docW = cg.boundingBoxOfClipPath.width > 0 ? imgW / max(1, CGFloat(1)) : imgW
-        _ = docW
-
-        // Draw filtered full image in flipped coords so the clipped region matches exactly
-        cg.saveGState()
-        cg.translateBy(x: 0, y: imgH)
+        // Draw filtered region straight into logical top-left rect (unflipping CGImage vertically)
+        cg.translateBy(x: rect.minX, y: rect.maxY)
         cg.scaleBy(x: 1, y: -1)
-        cg.draw(outputCG, in: CGRect(x: 0, y: 0, width: imgW, height: imgH))
-        cg.restoreGState()
+        cg.draw(outputCG, in: CGRect(origin: .zero, size: rect.size))
 
         cg.restoreGState()
     }

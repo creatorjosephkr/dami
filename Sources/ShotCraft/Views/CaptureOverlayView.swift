@@ -6,6 +6,41 @@ final class CaptureOverlayCoordinator {
     private var regionCompletion: ((CGRect?, NSScreen?) -> Void)?
     private var windowCompletion: ((CapturedWindowInfo?) -> Void)?
 
+    static let cameraCursor: NSCursor = {
+        let size = NSSize(width: 28, height: 24)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        let config = NSImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+        if let sym = NSImage(systemSymbolName: "camera.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) {
+            let drawRect = NSRect(
+                x: (size.width - sym.size.width) / 2,
+                y: (size.height - sym.size.height) / 2,
+                width: sym.size.width,
+                height: sym.size.height
+            )
+            // White outer glow/border for crisp visibility on dark & light screens
+            if let tintedWhite = sym.copy() as? NSImage {
+                tintedWhite.lockFocus()
+                NSColor.white.set()
+                NSRect(origin: .zero, size: tintedWhite.size).fill(using: .sourceAtop)
+                tintedWhite.unlockFocus()
+                for (dx, dy) in [(-1.2, 0), (1.2, 0), (0, -1.2), (0, 1.2)] {
+                    tintedWhite.draw(in: drawRect.offsetBy(dx: dx, dy: dy))
+                }
+            }
+            if let tintedBlack = sym.copy() as? NSImage {
+                tintedBlack.lockFocus()
+                NSColor.black.set()
+                NSRect(origin: .zero, size: tintedBlack.size).fill(using: .sourceAtop)
+                tintedBlack.unlockFocus()
+                tintedBlack.draw(in: drawRect)
+            }
+        }
+        image.unlockFocus()
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }()
+
     func beginRegionCapture(completion: @escaping (CGRect?, NSScreen?) -> Void) {
         self.regionCompletion = completion
         dismissAll()
@@ -21,7 +56,7 @@ final class CaptureOverlayCoordinator {
             overlay.makeKeyAndOrderFront(nil)
             windows.append(overlay)
         }
-        NSCursor.crosshair.push()
+        Self.cameraCursor.push()
     }
 
     func beginWindowCapture(windows list: [CapturedWindowInfo], completion: @escaping (CapturedWindowInfo?) -> Void) {
@@ -39,7 +74,7 @@ final class CaptureOverlayCoordinator {
             overlay.makeKeyAndOrderFront(nil)
             windows.append(overlay)
         }
-        NSCursor.pointingHand.push()
+        Self.cameraCursor.push()
     }
 
     private func dismissAll() {
@@ -96,6 +131,24 @@ private final class RegionSelectionView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: CaptureOverlayCoordinator.cameraCursor)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        CaptureOverlayCoordinator.cameraCursor.set()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        CaptureOverlayCoordinator.cameraCursor.set()
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.black.withAlphaComponent(0.28).setFill()
@@ -213,10 +266,18 @@ private final class WindowPickerView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: CaptureOverlayCoordinator.cameraCursor)
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways], owner: self, userInfo: nil))
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        CaptureOverlayCoordinator.cameraCursor.set()
     }
 
     private func convertToLocalRect(_ cgRect: CGRect) -> NSRect {
@@ -238,6 +299,7 @@ private final class WindowPickerView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        CaptureOverlayCoordinator.cameraCursor.set()
         let local = convert(event.locationInWindow, from: nil)
         let cgPt = convertToCGPoint(local)
         hoveredWindow = windows.first { $0.frame.contains(cgPt) }

@@ -21,6 +21,7 @@ final class AppSettings: ObservableObject {
         var defaultWindowShadow: ShadowStyle = .default
         var defaultRegionBorder: BorderStyle = .regionDefault
         var canvasBackground: CanvasBackgroundMode = .white
+        var appTheme: AppThemeMode = .dami
         var watermark: WatermarkConfig = .default
 
         init() {}
@@ -39,6 +40,7 @@ final class AppSettings: ObservableObject {
             defaultWindowShadow = try c.decodeIfPresent(ShadowStyle.self, forKey: .defaultWindowShadow) ?? .default
             defaultRegionBorder = try c.decodeIfPresent(BorderStyle.self, forKey: .defaultRegionBorder) ?? .regionDefault
             canvasBackground = try c.decodeIfPresent(CanvasBackgroundMode.self, forKey: .canvasBackground) ?? .white
+            appTheme = try c.decodeIfPresent(AppThemeMode.self, forKey: .appTheme) ?? .dami
             watermark = try c.decodeIfPresent(WatermarkConfig.self, forKey: .watermark) ?? .default
         }
     }
