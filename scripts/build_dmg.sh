@@ -3,7 +3,7 @@ set -euo pipefail
 
 VERSION="${1:-1.0.0}"
 APP_NAME="ShotCraft"
-BUNDLE_NAME="Dami"
+BUNDLE_NAME="담이"
 CERT_NAME="ShotCraft Local Dev"
 BG_IMAGE="assets/dmg_background.png"
 BUILD_DIR="build"
@@ -51,6 +51,7 @@ build_app_for_arch() {
 "CFBundleDisplayName" = "담이";
 "CFBundleName" = "담이";
 LOCEOF
+        plutil -convert binary1 "${RESOURCES}/${LANG}.lproj/InfoPlist.strings"
     done
 
     cat > "${CONTENTS}/Info.plist" << EOF
@@ -60,6 +61,11 @@ LOCEOF
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>ko</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>ko</string>
+        <string>en</string>
+    </array>
     <key>CFBundleExecutable</key>
     <string>ShotCraft</string>
     <key>CFBundleIconFile</key>
@@ -111,7 +117,7 @@ create_styled_dmg() {
     rm -rf "${STAGING}" "${RW_DMG}" "${FINAL_DMG}"
     mkdir -p "${STAGING}/.background"
 
-    cp -R "${APP_BUNDLE}" "${STAGING}/Dami.app"
+    cp -R "${APP_BUNDLE}" "${STAGING}/담이.app"
     ln -s /Applications "${STAGING}/Applications"
     cp "${BG_IMAGE}" "${STAGING}/.background/background.png"
 
@@ -151,7 +157,7 @@ tell application "Finder"
         set icon size of viewOptions to 104
         set text size of viewOptions to 12
         set background picture of viewOptions to file ".background:background.png"
-        set position of item "Dami.app" of container window to {175, 222}
+        set position of item "담이.app" of container window to {175, 222}
         set position of item "Applications" of container window to {485, 222}
         close
         open
@@ -174,5 +180,5 @@ EOF
 build_app_for_arch "arm64"
 build_app_for_arch "x86_64"
 
-create_styled_dmg "${BUILD_DIR}/arm64/Dami.app" "Dami-${VERSION}-macOS-ARM.dmg"
-create_styled_dmg "${BUILD_DIR}/x86_64/Dami.app" "Dami-${VERSION}-macOS-intel.dmg"
+create_styled_dmg "${BUILD_DIR}/arm64/담이.app" "Dami-${VERSION}-macOS-ARM.dmg"
+create_styled_dmg "${BUILD_DIR}/x86_64/담이.app" "Dami-${VERSION}-macOS-intel.dmg"

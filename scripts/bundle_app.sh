@@ -2,7 +2,7 @@
 set -euo pipefail
 
 APP_NAME="ShotCraft"
-BUNDLE_NAME="Dami"
+BUNDLE_NAME="담이"
 BUILD_DIR="build"
 APP_BUNDLE="${BUILD_DIR}/${BUNDLE_NAME}.app"
 CONTENTS="${APP_BUNDLE}/Contents"
@@ -37,6 +37,7 @@ for LANG in ko en; do
 "CFBundleDisplayName" = "담이";
 "CFBundleName" = "담이";
 LOCEOF
+    plutil -convert binary1 "${RESOURCES}/${LANG}.lproj/InfoPlist.strings"
 done
 
 cat > "${CONTENTS}/Info.plist" << 'EOF'
@@ -46,6 +47,11 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>ko</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>ko</string>
+        <string>en</string>
+    </array>
     <key>CFBundleExecutable</key>
     <string>ShotCraft</string>
     <key>CFBundleIconFile</key>
