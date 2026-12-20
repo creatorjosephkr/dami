@@ -86,14 +86,14 @@ enum ScreenCaptureService {
 
         let filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
         let config = SCStreamConfiguration()
-        let scale = displayScaleFactor(for: display.displayID)
-        config.width = Int(CGFloat(display.width) * scale)
-        config.height = Int(CGFloat(display.height) * scale)
+        let pixelSize = displayPixelSize(for: display)
+        config.width = pixelSize.width
+        config.height = pixelSize.height
         config.showsCursor = false
         config.capturesAudio = false
 
         let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        return NSImage(cgImage: cgImage, size: NSSize(width: display.width, height: display.height))
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
     static func captureAllDisplaySnapshots() async throws -> [(display: SCDisplay, image: NSImage)] {
@@ -195,14 +195,14 @@ enum ScreenCaptureService {
         let filter = SCContentFilter(desktopIndependentWindow: info.scWindow)
         let config = SCStreamConfiguration()
         let scale = windowScaleFactor(for: info.frame)
-        config.width = max(1, Int(info.frame.width * scale))
-        config.height = max(1, Int(info.frame.height * scale))
+        config.width = max(1, Int((info.frame.width * scale).rounded()))
+        config.height = max(1, Int((info.frame.height * scale).rounded()))
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
         config.capturesAudio = false
 
         let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        return NSImage(cgImage: cgImage, size: info.frame.size)
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
     static func captureRegion(_ globalRect: CGRect, on display: SCDisplay) async throws -> NSImage {
@@ -224,22 +224,38 @@ enum ScreenCaptureService {
             throw CaptureError.captureFailed("유효하지 않은 영역입니다.")
         }
 
-        let scaleX = CGFloat(cgFull.width) / max(1, fullImage.size.width)
-        let scaleY = CGFloat(cgFull.height) / max(1, fullImage.size.height)
+        let scaleX = CGFloat(cgFull.width) / max(1, displayBounds.width)
+        let scaleY = CGFloat(cgFull.height) / max(1, displayBounds.height)
         let cropRect = CGRect(
-            x: localRect.minX * scaleX,
-            y: localRect.minY * scaleY,
-            width: localRect.width * scaleX,
-            height: localRect.height * scaleY
-        )
+            x: (localRect.minX * scaleX).rounded(),
+            y: (localRect.minY * scaleY).rounded(),
+            width: max(1, (localRect.width * scaleX).rounded()),
+            height: max(1, (localRect.height * scaleY).rounded())
+        ).intersection(CGRect(x: 0, y: 0, width: cgFull.width, height: cgFull.height))
 
         guard let cropped = cgFull.cropping(to: cropRect) else {
             throw CaptureError.captureFailed("이미지 자르기에 실패했습니다.")
         }
-        return NSImage(cgImage: cropped, size: localRect.size)
+        return NSImage(cgImage: cropped, size: NSSize(width: cropped.width, height: cropped.height))
     }
 
-    private static func displayScaleFactor(for displayID: CGDirectDisplayID) -> CGFloat {
+    static func displayPixelSize(for display: SCDisplay) -> (width: Int, height: Int) {
+        if let mode = CGDisplayCopyDisplayMode(display.displayID),
+           mode.pixelWidth > 0, mode.pixelHeight > 0 {
+            return (mode.pixelWidth, mode.pixelHeight)
+        }
+        let scale = displayScaleFactor(for: display.displayID)
+        return (
+            max(1, Int((CGFloat(display.width) * scale).rounded())),
+            max(1, Int((CGFloat(display.height) * scale).rounded()))
+        )
+    }
+
+    static func displayScaleFactor(for displayID: CGDirectDisplayID) -> CGFloat {
+        if let mode = CGDisplayCopyDisplayMode(displayID),
+           mode.width > 0, mode.pixelWidth > 0 {
+            return CGFloat(mode.pixelWidth) / CGFloat(mode.width)
+        }
         for screen in NSScreen.screens {
             if let screenNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
                CGDirectDisplayID(screenNumber.uint32Value) == displayID {
@@ -249,11 +265,14 @@ enum ScreenCaptureService {
         return NSScreen.main?.backingScaleFactor ?? 2.0
     }
 
-    private static func windowScaleFactor(for rect: CGRect) -> CGFloat {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
+    private static func windowScaleFactor(for cgRect: CGRect) -> CGFloat {
+        let center = CGPoint(x: cgRect.midX, y: cgRect.midY)
         for screen in NSScreen.screens {
-            if screen.frame.contains(center) {
-                return screen.backingScaleFactor
+            if let screenNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                let displayID = CGDirectDisplayID(screenNumber.uint32Value)
+                if CGDisplayBounds(displayID).contains(center) {
+                    return displayScaleFactor(for: displayID)
+                }
             }
         }
         return NSScreen.main?.backingScaleFactor ?? 2.0

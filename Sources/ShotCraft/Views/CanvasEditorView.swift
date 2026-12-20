@@ -23,7 +23,7 @@ struct CanvasEditorView: NSViewRepresentable {
         scrollView.horizontalScroller = hScroller
         scrollView.verticalScroller = vScroller
         scrollView.allowsMagnification = true
-        scrollView.minMagnification = 0.25
+        scrollView.minMagnification = 0.1
         scrollView.maxMagnification = 4.0
         scrollView.drawsBackground = false
 
@@ -226,7 +226,11 @@ final class EditorCanvasNSView: NSView {
         cg.scaleBy(x: zoom, y: zoom)
 
         // Render document image (non-destructive, preserving alpha + shadow + mosaic + watermark)
-        let renderScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let backingScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let desiredScale = max(1.0, min(backingScale, zoom * backingScale))
+        let maxPreviewDim: CGFloat = 4096
+        let maxSide = max(docSize.width, docSize.height)
+        let renderScale = maxSide > 0 ? min(desiredScale, max(1.0, maxPreviewDim / maxSide)) : desiredScale
         let rendered = CanvasRenderer.renderDocument(
             viewModel.document,
             watermark: viewModel.settings.model.watermark,

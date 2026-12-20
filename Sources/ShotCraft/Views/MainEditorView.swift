@@ -264,7 +264,7 @@ struct MainEditorView: View {
 
             // Zoom
             HStack(spacing: 4) {
-                Button("-") { viewModel.zoom = max(0.2, viewModel.zoom - 0.15) }
+                Button("-") { viewModel.zoom = max(0.1, viewModel.zoom - 0.15) }
                     .font(.system(size: 13, weight: .semibold))
                     .frame(width: 24, height: 32)
                     .background(theme.buttonBackground)
@@ -299,7 +299,7 @@ struct MainEditorView: View {
                     }
                     let fitW = (canvasViewportSize.width - 24) / docSize.width
                     let fitH = (canvasViewportSize.height - 24) / docSize.height
-                    viewModel.zoom = max(0.2, min(4.0, min(fitW, fitH)))
+                    viewModel.zoom = max(0.1, min(4.0, min(fitW, fitH)))
                     viewModel.centerCanvasTrigger += 1
                 }
                 .font(.system(size: 12, weight: .medium))
@@ -442,9 +442,10 @@ struct MainEditorView: View {
                 Button {
                     viewModel.captureSelectedDisplay(display)
                 } label: {
+                    let pixelSize = ScreenCaptureService.displayPixelSize(for: display)
                     HStack {
                         Image(systemName: "display")
-                        Text("모니터 \(index + 1) (\(display.width) × \(display.height))")
+                        Text("모니터 \(index + 1) (\(pixelSize.width) × \(pixelSize.height))")
                         Spacer()
                     }
                     .padding(8)

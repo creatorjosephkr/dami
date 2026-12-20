@@ -265,8 +265,16 @@ private final class RegionSelectionView: NSView {
         path.lineWidth = 2
         path.stroke()
 
-        // Size badge
-        let label = "\(Int(rect.width)) × \(Int(rect.height)) px" as NSString
+        // Size badge (actual captured pixel resolution)
+        let displayScale: CGFloat = {
+            if let num = screenRef.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                return ScreenCaptureService.displayScaleFactor(for: CGDirectDisplayID(num.uint32Value))
+            }
+            return screenRef.backingScaleFactor
+        }()
+        let pixelW = Int((rect.width * displayScale).rounded())
+        let pixelH = Int((rect.height * displayScale).rounded())
+        let label = "\(pixelW) × \(pixelH) px" as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
             .foregroundColor: NSColor.white
