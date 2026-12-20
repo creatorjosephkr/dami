@@ -89,7 +89,6 @@ final class EditorViewModel: ObservableObject {
     @Published var countdownRemaining: Int? = nil
     private var countdownTask: Task<Void, Never>?
     private var countdownOverlay: CaptureCountdownOverlayController?
-    private var pendingDisplayPickerDelay: Int = 0
 
     // Undo / Redo stacks
     private var undoStack: [CanvasDocument] = []
@@ -243,25 +242,22 @@ final class EditorViewModel: ObservableObject {
     }
 
     func startFullScreenCaptureFlow(append: Bool = false) {
-        cancelCountdown()
-        isAppendingCapture = append
         let delay = captureDelay.rawValue
+        runAfterDelay(seconds: delay, label: "전체 화면 캡처") { [weak self] in
+            self?.performFullScreenCaptureFlow(append: append)
+        }
+    }
+
+    private func performFullScreenCaptureFlow(append: Bool) {
+        isAppendingCapture = append
         Task { [weak self] in
             guard let self else { return }
             do {
                 let displays = try await ScreenCaptureService.listDisplays()
                 if displays.count <= 1, let only = displays.first {
-                    self.runAfterDelay(seconds: delay, label: "전체 화면 캡처") { [weak self] in
-                        guard let self else { return }
-                        do {
-                            let img = try await ScreenCaptureService.captureDisplay(only)
-                            self.applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
-                        } catch {
-                            self.showStatus(error.localizedDescription)
-                        }
-                    }
+                    let img = try await ScreenCaptureService.captureDisplay(only)
+                    self.applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
                 } else {
-                    self.pendingDisplayPickerDelay = delay
                     self.availableDisplays = displays
                     self.showDisplayPicker = true
                     self.onRequestShowEditor?()
@@ -276,9 +272,7 @@ final class EditorViewModel: ObservableObject {
     func captureSelectedDisplay(_ display: SCDisplay) {
         showDisplayPicker = false
         let append = isAppendingCapture
-        let delay = pendingDisplayPickerDelay
-        pendingDisplayPickerDelay = 0
-        runAfterDelay(seconds: delay, label: "전체 화면 캡처") { [weak self] in
+        Task { [weak self] in
             guard let self else { return }
             do {
                 let img = try await ScreenCaptureService.captureDisplay(display)
@@ -292,10 +286,8 @@ final class EditorViewModel: ObservableObject {
     func captureAllDisplays() {
         showDisplayPicker = false
         let append = isAppendingCapture
-        let delay = pendingDisplayPickerDelay
-        pendingDisplayPickerDelay = 0
         let mode = settings.model.dualMonitorMode
-        runAfterDelay(seconds: delay, label: "전체 화면 캡처") { [weak self] in
+        Task { [weak self] in
             guard let self else { return }
             do {
                 let img = try await ScreenCaptureService.captureAllDisplays(mode: mode)
@@ -307,15 +299,21 @@ final class EditorViewModel: ObservableObject {
     }
 
     func startRegionCapture(append: Bool = false) {
-        cancelCountdown()
-        isAppendingCapture = append
         let delay = captureDelay.rawValue
+        runAfterDelay(seconds: delay, label: "영역 캡처") { [weak self] in
+            self?.performRegionCapture(append: append)
+        }
+    }
+
+    private func performRegionCapture(append: Bool) {
+        isAppendingCapture = append
+        overlayCoordinator?.cancelActiveCapture()
         overlayCoordinator = CaptureOverlayCoordinator()
-        overlayCoordinator?.beginRegionCapture(delaySeconds: delay) { [weak self] rect, screen in
+        overlayCoordinator?.beginRegionCapture { [weak self] rect, screen in
             guard let self else { return }
             self.overlayCoordinator = nil
             guard let rect else { return }
-            self.runAfterDelay(seconds: delay, label: "영역 캡처", on: screen) { [weak self] in
+            Task { [weak self] in
                 guard let self else { return }
                 do {
                     let displays = try await ScreenCaptureService.listDisplays()
@@ -331,48 +329,41 @@ final class EditorViewModel: ObservableObject {
     }
 
     func startWindowCapture(append: Bool = false) {
-        cancelCountdown()
-        isAppendingCapture = append
         let delay = captureDelay.rawValue
+        runAfterDelay(seconds: delay, label: "창 캡처") { [weak self] in
+            self?.performWindowCapture(append: append)
+        }
+    }
+
+    private func performWindowCapture(append: Bool) {
+        isAppendingCapture = append
+        overlayCoordinator?.cancelActiveCapture()
         Task { [weak self] in
             guard let self else { return }
             do {
                 let windows = try await ScreenCaptureService.listWindows()
                 self.overlayCoordinator = CaptureOverlayCoordinator()
-                self.overlayCoordinator?.beginWindowCapture(windows: windows, delaySeconds: delay) { [weak self] selected in
+                self.overlayCoordinator?.beginWindowCapture(windows: windows) { [weak self] selected in
                     guard let self else { return }
                     self.overlayCoordinator = nil
                     guard let selected else { return }
-                    if let pid = selected.scWindow.owningApplication?.processID,
-                       let targetApp = NSRunningApplication(processIdentifier: pid) {
-                        targetApp.activate()
-                    }
-                    if delay > 0 {
-                        self.runAfterDelay(seconds: delay, label: "창 캡처") { [weak self] in
-                            guard let self else { return }
-                            do {
-                                let latestWindows = (try? await ScreenCaptureService.listWindows()) ?? []
-                                let targetWindow = latestWindows.first { $0.id == selected.id } ?? selected
-                                let img = try await ScreenCaptureService.captureWindow(targetWindow)
-                                self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
-                            } catch {
-                                self.showStatus(error.localizedDescription)
-                            }
-                        }
-                    } else {
-                        Task {
-                            do {
+                    Task { [weak self] in
+                        guard let self else { return }
+                        do {
+                            if let pid = selected.scWindow.owningApplication?.processID,
+                               let targetApp = NSRunningApplication(processIdentifier: pid) {
+                                targetApp.activate()
                                 try? await Task.sleep(nanoseconds: 220_000_000)
-                                let img = try await ScreenCaptureService.captureWindow(selected)
-                                self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
-                            } catch {
-                                self.showStatus(error.localizedDescription)
                             }
+                            let img = try await ScreenCaptureService.captureWindow(selected)
+                            self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
+                        } catch {
+                            self.showStatus(error.localizedDescription)
                         }
                     }
                 }
             } catch {
-                showStatus(error.localizedDescription)
+                self.showStatus(error.localizedDescription)
             }
         }
     }
