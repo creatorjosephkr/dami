@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="${1:-1.0.0}"
+APP_NAME="ShotCraft"
+BUNDLE_NAME="Dami"
+CERT_NAME="ShotCraft Local Dev"
+BG_IMAGE="assets/dmg_background.png"
+BUILD_DIR="build"
+
+build_app_for_arch() {
+    local ARCH="$1"
+    local OUT_DIR="${BUILD_DIR}/${ARCH}"
+    local APP_BUNDLE="${OUT_DIR}/${BUNDLE_NAME}.app"
+    local CONTENTS="${APP_BUNDLE}/Contents"
+    local MACOS="${CONTENTS}/MacOS"
+    local RESOURCES="${CONTENTS}/Resources"
+
+    echo "==> Building ${APP_NAME} (${ARCH})..."
+    swift build -c release --arch "${ARCH}"
+    local BIN_PATH
+    BIN_PATH="$(swift build -c release --arch "${ARCH}" --show-bin-path)/${APP_NAME}"
+
+    rm -rf "${APP_BUNDLE}"
+    mkdir -p "${MACOS}" "${RESOURCES}"
+    cp "${BIN_PATH}" "${MACOS}/${APP_NAME}"
+    chmod +x "${MACOS}/${APP_NAME}"
+
+    # Icon
+    if [ -f "assets/AppIcon.icns" ]; then
+        cp -f "assets/AppIcon.icns" "${RESOURCES}/AppIcon.icns"
+    fi
+
+    # Embedded fonts
+    if [ -d "Fonts" ]; then
+        mkdir -p "${RESOURCES}/Fonts"
+        cp -f Fonts/*.ttf "${RESOURCES}/Fonts/" 2>/dev/null || true
+        cp -f Fonts/*.otf "${RESOURCES}/Fonts/" 2>/dev/null || true
+        cp -f Fonts/fonts.md "${RESOURCES}/Fonts/" 2>/dev/null || true
+    elif [ -d "fonts" ]; then
+        mkdir -p "${RESOURCES}/Fonts"
+        cp -f fonts/*.ttf "${RESOURCES}/Fonts/" 2>/dev/null || true
+        cp -f fonts/*.otf "${RESOURCES}/Fonts/" 2>/dev/null || true
+        cp -f fonts/fonts.md "${RESOURCES}/Fonts/" 2>/dev/null || true
+    fi
+
+    cat > "${CONTENTS}/Info.plist" << EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>ko</string>
+    <key>CFBundleExecutable</key>
+    <string>ShotCraft</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.shotcraft.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleDisplayName</key>
+    <string>담이 (Dami)</string>
+    <key>CFBundleName</key>
+    <string>담이</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>LSUIElement</key>
+    <false/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>화면, 창, 선택 영역을 캡처하기 위해 화면 기록 권한이 필요합니다.</string>
+</dict>
+</plist>
+EOF
+
+    if security find-certificate -c "${CERT_NAME}" "${HOME}/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
+        codesign --force --deep --sign "${CERT_NAME}" --identifier "com.shotcraft.app" "${APP_BUNDLE}"
+    else
+        codesign --force --deep --sign - --identifier "com.shotcraft.app" "${APP_BUNDLE}"
+    fi
+}
+
+create_styled_dmg() {
+    local APP_BUNDLE="$1"
+    local DMG_NAME="$2"
+    local FINAL_DMG="${BUILD_DIR}/${DMG_NAME}"
+    local VOL_NAME="담이 (Dami)"
+    local STAGING="${BUILD_DIR}/dmg_staging_$$"
+    local RW_DMG="${BUILD_DIR}/temp_rw_$$.dmg"
+
+    echo "==> Creating styled DMG: ${FINAL_DMG}..."
+    rm -rf "${STAGING}" "${RW_DMG}" "${FINAL_DMG}"
+    mkdir -p "${STAGING}/.background"
+
+    cp -R "${APP_BUNDLE}" "${STAGING}/Dami.app"
+    ln -s /Applications "${STAGING}/Applications"
+    cp "${BG_IMAGE}" "${STAGING}/.background/background.png"
+
+    # Calculate needed size + generous headroom
+    local SIZE_MB
+    SIZE_MB="$(du -sm "${STAGING}" | awk '{print $1 + 40}')"
+
+    hdiutil create \
+        -srcfolder "${STAGING}" \
+        -volname "${VOL_NAME}" \
+        -fs HFS+ \
+        -format UDRW \
+        -size "${SIZE_MB}m" \
+        "${RW_DMG}" >/dev/null
+
+    local MOUNT_DIR="/Volumes/${VOL_NAME}"
+    if [ -d "${MOUNT_DIR}" ]; then
+        hdiutil detach "${MOUNT_DIR}" -force >/dev/null 2>&1 || true
+        sleep 1
+    fi
+
+    local DEVICE
+    DEVICE="$(hdiutil attach -readwrite -noverify -noautoopen "${RW_DMG}" | grep -E '^/dev/' | head -n 1 | awk '{print $1}')"
+    sleep 1
+
+    # Style Finder window layout via AppleScript
+    osascript << EOF || true
+tell application "Finder"
+    tell disk "${VOL_NAME}"
+        open
+        set current view of container window to icon view
+        set toolbar visible of container window to false
+        set statusbar visible of container window to false
+        set bounds of container window to {200, 140, 860, 588}
+        set viewOptions to the icon view options of container window
+        set arrangement of viewOptions to not arranged
+        set icon size of viewOptions to 104
+        set text size of viewOptions to 12
+        set background picture of viewOptions to file ".background:background.png"
+        set position of item "Dami.app" of container window to {175, 222}
+        set position of item "Applications" of container window to {485, 222}
+        close
+        open
+        update without registering applications
+        delay 1
+    end tell
+end tell
+EOF
+
+    sync
+    sleep 1
+    hdiutil detach "${DEVICE}" >/dev/null 2>&1 || hdiutil detach "${MOUNT_DIR}" -force >/dev/null 2>&1 || true
+    sleep 1
+
+    hdiutil convert "${RW_DMG}" -format UDZO -imagekey zlib-level=9 -o "${FINAL_DMG}" >/dev/null
+    rm -rf "${STAGING}" "${RW_DMG}"
+    ls -lh "${FINAL_DMG}"
+}
+
+build_app_for_arch "arm64"
+build_app_for_arch "x86_64"
+
+create_styled_dmg "${BUILD_DIR}/arm64/Dami.app" "Dami-${VERSION}-macOS-ARM.dmg"
+create_styled_dmg "${BUILD_DIR}/x86_64/Dami.app" "Dami-${VERSION}-macOS-intel.dmg"
