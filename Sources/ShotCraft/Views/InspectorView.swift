@@ -6,6 +6,7 @@ struct InspectorView: View {
     @ObservedObject var viewModel: EditorViewModel
     @ObservedObject var settings = AppSettings.shared
     @State private var isWatermarkSettingsExpanded = false
+    @State private var expandUnit: CanvasExpandUnit = .pixels
 
     private var theme: AppThemePalette { .current(settings.model.appTheme) }
 
@@ -14,6 +15,8 @@ struct InspectorView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if viewModel.selectedTool == .crop {
                     cropInspectorSection
+                } else if viewModel.selectedTool == .expand {
+                    expandInspectorSection
                 } else if let layer = viewModel.primarySelectedLayer {
                     selectedLayerHeader(layer)
                     arrangeAndAlignSection
@@ -426,6 +429,145 @@ struct InspectorView: View {
         }
     }
 
+    private var expandInspectorSection: some View {
+        let doc = viewModel.document
+        let exp = doc.canvasExpansion
+        let currentW = Int(doc.canvasSize.width.rounded())
+        let currentH = Int(doc.canvasSize.height.rounded())
+        let origW = max(1, Int(doc.originalCanvasSize.width.rounded()))
+        let origH = max(1, Int(doc.originalCanvasSize.height.rounded()))
+        let pctW = (doc.canvasSize.width / max(1, doc.originalCanvasSize.width) * 100.0).rounded()
+        let pctH = (doc.canvasSize.height / max(1, doc.originalCanvasSize.height) * 100.0).rounded()
+        let maxPxRange = Double(max(2000, max(origW, origH)))
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("캔버스 확장 (Expand)")
+                .font(.headline)
+
+            Text("캔버스 가장자리나 모서리를 드래그하거나 크기 값을 입력해 확장합니다. 확장된 배경은 흰색으로 채워집니다.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            HStack {
+                Text("현재 크기")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(currentW) × \(currentH) px")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+            }
+            Text("원본: \(origW) × \(origH) px (\(Int(pctW))% × \(Int(pctH))%)")
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(.secondary)
+
+            Picker("단위", selection: $expandUnit) {
+                ForEach(CanvasExpandUnit.allCases) { unit in
+                    Text(unit.displayName).tag(unit)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if expandUnit == .pixels {
+                HStack(spacing: 6) {
+                    CanvasDimensionField(label: "너비", value: Double(currentW), minValue: Double(origW), maxValue: 20000, unitSuffix: "px") { newW in
+                        viewModel.setCanvasTargetSize(width: CGFloat(newW))
+                    }
+                    CanvasDimensionField(label: "높이", value: Double(currentH), minValue: Double(origH), maxValue: 20000, unitSuffix: "px") { newH in
+                        viewModel.setCanvasTargetSize(height: CGFloat(newH))
+                    }
+                }
+
+                HStack(spacing: 4) {
+                    ForEach([50, 100, 200], id: \.self) { delta in
+                        Button("+\(delta)px") {
+                            viewModel.expandCanvasUniformly(by: CGFloat(delta))
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .background(Color.secondary.opacity(0.12))
+                        .cornerRadius(4)
+                        .buttonStyle(.plain)
+                        .help("상하좌우 모두 \(delta)px 확장")
+                    }
+                }
+
+                sliderRow("상단 (Top)", value: Double(exp.top), range: 0...maxPxRange) { v in
+                    viewModel.setCanvasExpansion(top: CGFloat(v))
+                }
+                sliderRow("하단 (Bottom)", value: Double(exp.bottom), range: 0...maxPxRange) { v in
+                    viewModel.setCanvasExpansion(bottom: CGFloat(v))
+                }
+                sliderRow("좌측 (Left)", value: Double(exp.left), range: 0...maxPxRange) { v in
+                    viewModel.setCanvasExpansion(left: CGFloat(v))
+                }
+                sliderRow("우측 (Right)", value: Double(exp.right), range: 0...maxPxRange) { v in
+                    viewModel.setCanvasExpansion(right: CGFloat(v))
+                }
+            } else {
+                HStack(spacing: 6) {
+                    CanvasDimensionField(label: "너비", value: pctW, minValue: 100, maxValue: 1000, unitSuffix: "%") { newPct in
+                        viewModel.setCanvasTargetPercent(widthPercent: newPct)
+                    }
+                    CanvasDimensionField(label: "높이", value: pctH, minValue: 100, maxValue: 1000, unitSuffix: "%") { newPct in
+                        viewModel.setCanvasTargetPercent(heightPercent: newPct)
+                    }
+                }
+
+                HStack(spacing: 4) {
+                    ForEach([110, 125, 150, 200], id: \.self) { pct in
+                        Button("\(pct)%") {
+                            viewModel.expandCanvasToPercent(Double(pct))
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .background(Color.secondary.opacity(0.12))
+                        .cornerRadius(4)
+                        .buttonStyle(.plain)
+                        .help("원본 대비 \(pct)% 크기로 확장")
+                    }
+                }
+
+                let topPct = Double(exp.top / max(1, doc.originalCanvasSize.height) * 100.0)
+                let bottomPct = Double(exp.bottom / max(1, doc.originalCanvasSize.height) * 100.0)
+                let leftPct = Double(exp.left / max(1, doc.originalCanvasSize.width) * 100.0)
+                let rightPct = Double(exp.right / max(1, doc.originalCanvasSize.width) * 100.0)
+
+                sliderRow("상단 (%)", value: topPct, range: 0...200) { v in
+                    viewModel.setCanvasExpansionPercent(top: v)
+                }
+                sliderRow("하단 (%)", value: bottomPct, range: 0...200) { v in
+                    viewModel.setCanvasExpansionPercent(bottom: v)
+                }
+                sliderRow("좌측 (%)", value: leftPct, range: 0...200) { v in
+                    viewModel.setCanvasExpansionPercent(left: v)
+                }
+                sliderRow("우측 (%)", value: rightPct, range: 0...200) { v in
+                    viewModel.setCanvasExpansionPercent(right: v)
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button("원본 크기로") {
+                    viewModel.resetCanvasExpansion()
+                }
+                .buttonStyle(.bordered)
+                .disabled(!exp.isExpanded)
+                .frame(maxWidth: .infinity)
+
+                Button("완료") {
+                    viewModel.finishExpand()
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .disabled(!viewModel.hasContent)
+        .opacity(viewModel.hasContent ? 1.0 : 0.5)
+    }
+
     private var documentInspectorSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("캔버스 설정")
@@ -590,9 +732,19 @@ struct InspectorView: View {
                 viewModel.setCanvasExpansion(right: CGFloat(v))
             }
 
-            colorRow("확장 배경색", color: exp.backgroundColor) { c in
-                viewModel.setCanvasExpansionBackgroundColor(c)
+            Button {
+                viewModel.selectedLayerIDs.removeAll()
+                viewModel.croppingLayerID = nil
+                viewModel.selectedTool = .expand
+            } label: {
+                Label("확장 도구 열기 (드래그 / px · %)", systemImage: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(maxWidth: .infinity, minHeight: 26)
+                    .background(theme.accent.opacity(0.14))
+                    .foregroundColor(theme.accent)
+                    .cornerRadius(5)
             }
+            .buttonStyle(.plain)
 
             Button {
                 viewModel.resetCanvasExpansion()
@@ -1031,6 +1183,8 @@ private struct CanvasDimensionField: View {
     let label: String
     let value: Double
     let minValue: Double
+    var maxValue: Double = 20000
+    var unitSuffix: String = ""
     let onCommit: (Double) -> Void
 
     @ObservedObject private var settings = AppSettings.shared
@@ -1049,7 +1203,7 @@ private struct CanvasDimensionField: View {
             textValue = formatted(value)
             return
         }
-        let clamped = min(20000, max(minValue, parsed.rounded()))
+        let clamped = min(maxValue, max(minValue, parsed.rounded()))
         onCommit(clamped)
         textValue = formatted(clamped)
     }
@@ -1059,31 +1213,38 @@ private struct CanvasDimensionField: View {
             Text(label)
                 .font(.caption)
                 .foregroundColor(.secondary)
-            TextField("", text: $textValue)
-                .font(.caption.monospacedDigit())
-                .multilineTextAlignment(.trailing)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .frame(maxWidth: .infinity)
-                .background(theme.surfaceBackground)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .stroke(isEditing ? theme.accent : theme.border, lineWidth: 1)
-                )
-                .cornerRadius(4)
-                .focused($isEditing)
-                .onSubmit {
-                    commit()
-                    isEditing = false
+            HStack(spacing: 2) {
+                TextField("", text: $textValue)
+                    .font(.caption.monospacedDigit())
+                    .multilineTextAlignment(.trailing)
+                    .textFieldStyle(.plain)
+                    .focused($isEditing)
+                    .onSubmit {
+                        commit()
+                        isEditing = false
+                    }
+                    .onChange(of: isEditing) { _, focused in
+                        if !focused { commit() }
+                    }
+                    .onAppear { textValue = formatted(value) }
+                    .onChange(of: value) { _, newValue in
+                        if !isEditing { textValue = formatted(newValue) }
+                    }
+                if !unitSuffix.isEmpty {
+                    Text(unitSuffix)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
-                .onChange(of: isEditing) { _, focused in
-                    if !focused { commit() }
-                }
-                .onAppear { textValue = formatted(value) }
-                .onChange(of: value) { _, newValue in
-                    if !isEditing { textValue = formatted(newValue) }
-                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .frame(maxWidth: .infinity)
+            .background(theme.surfaceBackground)
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(isEditing ? theme.accent : theme.border, lineWidth: 1)
+            )
+            .cornerRadius(4)
         }
     }
 }

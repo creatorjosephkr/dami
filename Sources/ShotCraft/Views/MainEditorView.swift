@@ -133,6 +133,9 @@ struct MainEditorView: View {
                             viewModel.croppingLayerID = nil
                             viewModel.selectedLayerIDs.removeAll()
                         }
+                    } else if tool == .expand {
+                        viewModel.croppingLayerID = nil
+                        viewModel.selectedLayerIDs.removeAll()
                     }
                     viewModel.selectedTool = tool
                 } label: {

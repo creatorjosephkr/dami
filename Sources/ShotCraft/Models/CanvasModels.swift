@@ -273,6 +273,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
     case select
     case hand
     case crop
+    case expand
     case rectangle
     case ellipse
     case line
@@ -290,6 +291,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
         case .select: return "선택"
         case .hand: return "이동"
         case .crop: return "자르기"
+        case .expand: return "확장"
         case .rectangle: return "사각형"
         case .ellipse: return "원"
         case .line: return "선"
@@ -307,6 +309,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
         case .select: return "cursorarrow"
         case .hand: return "hand.raised"
         case .crop: return "crop"
+        case .expand: return "arrow.up.left.and.arrow.down.right"
         case .rectangle: return "rectangle"
         case .ellipse: return "circle"
         case .line: return "line.diagonal"
@@ -721,6 +724,20 @@ struct CanvasLayer: Identifiable, Equatable {
         lhs.rotation == rhs.rotation &&
         lhs.opacity == rhs.opacity &&
         lhs.content == rhs.content
+    }
+}
+
+enum CanvasExpandUnit: String, CaseIterable, Identifiable {
+    case pixels
+    case percent
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .pixels: return "픽셀 (px)"
+        case .percent: return "퍼센트 (%)"
+        }
     }
 }
 

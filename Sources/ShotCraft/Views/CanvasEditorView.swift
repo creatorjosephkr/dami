@@ -114,6 +114,10 @@ final class EditorCanvasNSView: NSView {
     private var pushedUndoForDrag = false
     private var activeCropEdge: CropEdge?
     private var initialCropInsets: (top: CGFloat, bottom: CGFloat, left: CGFloat, right: CGFloat) = (0, 0, 0, 0)
+    private var activeExpandEdge: CropEdge?
+    private var expandDragStartScreen: NSPoint?
+    private var initialExpandState: CanvasExpansion = .none
+    private var pushedUndoForExpandDrag = false
 
     // Curved arrow pen creation & anchor editing
     private var draftCurvedPoints: [CGPoint] = []
@@ -299,6 +303,11 @@ final class EditorCanvasNSView: NSView {
         // Draw crop overlay when crop tool is active
         if viewModel.selectedTool == .crop && (viewModel.isCroppingLayer || viewModel.document.baseImage != nil) {
             drawCropOverlay(cg: cg)
+        }
+
+        // Draw canvas expand overlay when expand tool is active
+        if viewModel.selectedTool == .expand && viewModel.hasContent {
+            drawExpandOverlay(cg: cg)
         }
 
         // Draw marquee selection box
@@ -641,6 +650,116 @@ final class EditorCanvasNSView: NSView {
         return nil
     }
 
+    private func drawExpandOverlay(cg: CGContext) {
+        let docSize = viewModel.document.canvasSize
+        let inset = 1.5 / zoom
+        let rect = CGRect(origin: .zero, size: docSize).insetBy(dx: inset, dy: inset)
+        let exp = viewModel.document.canvasExpansion
+
+        cg.saveGState()
+
+        // Dashed original content guide when expanded
+        if exp.isExpanded {
+            let origSize = viewModel.document.originalCanvasSize
+            let origRect = CGRect(x: exp.left, y: exp.top, width: origSize.width, height: origSize.height)
+            cg.saveGState()
+            cg.setStrokeColor(NSColor.systemBlue.withAlphaComponent(0.45).cgColor)
+            cg.setLineWidth(1.2 / zoom)
+            cg.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
+            cg.stroke(origRect)
+            cg.restoreGState()
+        }
+
+        // Outer expand border
+        cg.setStrokeColor(NSColor.systemBlue.cgColor)
+        cg.setLineWidth(2 / zoom)
+        cg.stroke(rect)
+
+        // Edge drag bars (kept inside bounds so they never clip)
+        let barThick: CGFloat = 6 / zoom
+        let barLen: CGFloat = min(56 / zoom, min(rect.width, rect.height) * 0.35)
+        let edgeBars: [CGRect] = [
+            CGRect(x: rect.midX - barLen / 2, y: rect.minY, width: barLen, height: barThick),
+            CGRect(x: rect.midX - barLen / 2, y: rect.maxY - barThick, width: barLen, height: barThick),
+            CGRect(x: rect.minX, y: rect.midY - barLen / 2, width: barThick, height: barLen),
+            CGRect(x: rect.maxX - barThick, y: rect.midY - barLen / 2, width: barThick, height: barLen)
+        ]
+        for r in edgeBars {
+            cg.setFillColor(NSColor.white.cgColor)
+            cg.fill(r)
+            cg.setStrokeColor(NSColor.systemBlue.cgColor)
+            cg.setLineWidth(1.2 / zoom)
+            cg.stroke(r)
+        }
+
+        // Corner handles (kept inside bounds)
+        let cs: CGFloat = 11 / zoom
+        let cornerRects: [CGRect] = [
+            CGRect(x: rect.minX, y: rect.minY, width: cs, height: cs),
+            CGRect(x: rect.maxX - cs, y: rect.minY, width: cs, height: cs),
+            CGRect(x: rect.minX, y: rect.maxY - cs, width: cs, height: cs),
+            CGRect(x: rect.maxX - cs, y: rect.maxY - cs, width: cs, height: cs)
+        ]
+        for hr in cornerRects {
+            cg.setFillColor(NSColor.white.cgColor)
+            cg.fill(hr)
+            cg.setStrokeColor(NSColor.systemBlue.cgColor)
+            cg.setLineWidth(1.5 / zoom)
+            cg.stroke(hr)
+        }
+
+        // Live size badge at top-center
+        let orig = viewModel.document.originalCanvasSize
+        let pctW = Int((docSize.width / max(1, orig.width) * 100).rounded())
+        let pctH = Int((docSize.height / max(1, orig.height) * 100).rounded())
+        let badgeText = "\(Int(docSize.width.rounded())) × \(Int(docSize.height.rounded())) px (\(pctW)% × \(pctH)%)" as NSString
+        let fontSize = max(10, 12 / zoom)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let textSize = badgeText.size(withAttributes: attrs)
+        let padX = 10 / zoom
+        let padY = 4 / zoom
+        let badgeRect = CGRect(
+            x: rect.midX - (textSize.width + padX * 2) / 2,
+            y: rect.minY + 14 / zoom,
+            width: textSize.width + padX * 2,
+            height: textSize.height + padY * 2
+        )
+        let badgePath = CGPath(roundedRect: badgeRect, cornerWidth: 6 / zoom, cornerHeight: 6 / zoom, transform: nil)
+        cg.addPath(badgePath)
+        cg.setFillColor(NSColor.black.withAlphaComponent(0.75).cgColor)
+        cg.fillPath()
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+        badgeText.draw(at: NSPoint(x: badgeRect.minX + padX, y: badgeRect.minY + padY), withAttributes: attrs)
+        NSGraphicsContext.restoreGraphicsState()
+
+        cg.restoreGState()
+    }
+
+    private func hitTestExpandEdge(at point: CGPoint) -> CropEdge? {
+        let r = CGRect(origin: .zero, size: viewModel.document.canvasSize)
+        let tol: CGFloat = 16 / zoom
+
+        let nearLeft = abs(point.x - r.minX) <= tol
+        let nearRight = abs(point.x - r.maxX) <= tol
+        let nearTop = abs(point.y - r.minY) <= tol
+        let nearBottom = abs(point.y - r.maxY) <= tol
+
+        if nearLeft && nearTop { return .topLeft }
+        if nearRight && nearTop { return .topRight }
+        if nearLeft && nearBottom { return .bottomLeft }
+        if nearRight && nearBottom { return .bottomRight }
+        if nearTop && point.x >= r.minX - tol && point.x <= r.maxX + tol { return .top }
+        if nearBottom && point.x >= r.minX - tol && point.x <= r.maxX + tol { return .bottom }
+        if nearLeft && point.y >= r.minY - tol && point.y <= r.maxY + tol { return .left }
+        if nearRight && point.y >= r.minY - tol && point.y <= r.maxY + tol { return .right }
+        return nil
+    }
+
     // MARK: - Mouse Events
 
     override func updateTrackingAreas() {
@@ -705,6 +824,14 @@ final class EditorCanvasNSView: NSView {
         let pt = docPoint(from: event)
         if viewModel.selectedTool == .crop {
             if let edge = activeCropEdge ?? hitTestCropEdge(at: pt) {
+                cursor(for: edge).set()
+            } else {
+                NSCursor.arrow.set()
+            }
+            return
+        }
+        if viewModel.selectedTool == .expand {
+            if let edge = activeExpandEdge ?? hitTestExpandEdge(at: pt) {
                 cursor(for: edge).set()
             } else {
                 NSCursor.arrow.set()
@@ -912,6 +1039,14 @@ final class EditorCanvasNSView: NSView {
         if tool == .crop {
             activeCropEdge = hitTestCropEdge(at: pt)
             initialCropInsets = (viewModel.cropTop, viewModel.cropBottom, viewModel.cropLeft, viewModel.cropRight)
+            return
+        }
+
+        if tool == .expand {
+            activeExpandEdge = hitTestExpandEdge(at: pt)
+            expandDragStartScreen = NSEvent.mouseLocation
+            initialExpandState = viewModel.document.canvasExpansion
+            pushedUndoForExpandDrag = false
             return
         }
 
@@ -1183,6 +1318,55 @@ final class EditorCanvasNSView: NSView {
         let dx = current.x - start.x
         let dy = current.y - start.y
 
+        if let edge = activeExpandEdge, let startScreen = expandDragStartScreen {
+            let nowScreen = NSEvent.mouseLocation
+            let sdx = (nowScreen.x - startScreen.x) / zoom
+            let sdy = (startScreen.y - nowScreen.y) / zoom
+            let initExp = initialExpandState
+
+            var newTop = initExp.top
+            var newBottom = initExp.bottom
+            var newLeft = initExp.left
+            var newRight = initExp.right
+
+            switch edge {
+            case .top:
+                newTop = max(0, initExp.top - sdy)
+            case .bottom:
+                newBottom = max(0, initExp.bottom + sdy)
+            case .left:
+                newLeft = max(0, initExp.left - sdx)
+            case .right:
+                newRight = max(0, initExp.right + sdx)
+            case .topLeft:
+                newTop = max(0, initExp.top - sdy)
+                newLeft = max(0, initExp.left - sdx)
+            case .topRight:
+                newTop = max(0, initExp.top - sdy)
+                newRight = max(0, initExp.right + sdx)
+            case .bottomLeft:
+                newBottom = max(0, initExp.bottom + sdy)
+                newLeft = max(0, initExp.left - sdx)
+            case .bottomRight:
+                newBottom = max(0, initExp.bottom + sdy)
+                newRight = max(0, initExp.right + sdx)
+            }
+
+            if !pushedUndoForExpandDrag {
+                viewModel.pushUndoSnapshot()
+                pushedUndoForExpandDrag = true
+            }
+            viewModel.setCanvasExpansion(
+                top: newTop,
+                bottom: newBottom,
+                left: newLeft,
+                right: newRight,
+                recordUndo: false
+            )
+            needsDisplay = true
+            return
+        }
+
         if let edge = activeCropEdge {
             let targetSize = viewModel.cropTargetRect.size
             let contentW = targetSize.width
@@ -1402,6 +1586,14 @@ final class EditorCanvasNSView: NSView {
 
         if activeCropEdge != nil {
             activeCropEdge = nil
+            needsDisplay = true
+            return
+        }
+
+        if activeExpandEdge != nil {
+            activeExpandEdge = nil
+            expandDragStartScreen = nil
+            pushedUndoForExpandDrag = false
             needsDisplay = true
             return
         }
@@ -1784,6 +1976,12 @@ final class EditorCanvasNSView: NSView {
                 return
             }
         }
+        if viewModel.selectedTool == .expand {
+            if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 { // Return / Enter / ESC
+                viewModel.finishExpand()
+                return
+            }
+        }
         if event.keyCode == 49 { // Space
             if !isSpacePressed {
                 isSpacePressed = true
@@ -1796,7 +1994,7 @@ final class EditorCanvasNSView: NSView {
         }
         if let chars = event.charactersIgnoringModifiers {
             if chars == "-" {
-                viewModel.zoom = max(0.2, viewModel.zoom - 0.15)
+                viewModel.zoom = max(0.1, viewModel.zoom - 0.15)
                 return
             } else if chars == "=" || chars == "+" {
                 viewModel.zoom = min(4.0, viewModel.zoom + 0.15)

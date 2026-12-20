@@ -826,7 +826,43 @@ final class EditorViewModel: ObservableObject {
         document.canvasExpansion.bottom = newBottom
         document.canvasExpansion.left = newLeft
         document.canvasExpansion.right = newRight
+        document.canvasExpansion.backgroundColor = .white
         shiftAllLayers(dx: newLeft - old.left, dy: newTop - old.top)
+    }
+
+    func setCanvasTargetPercent(widthPercent: Double? = nil, heightPercent: Double? = nil) {
+        let orig = document.originalCanvasSize
+        let targetW = widthPercent.map { orig.width * CGFloat(max(100, $0)) / 100.0 }
+        let targetH = heightPercent.map { orig.height * CGFloat(max(100, $0)) / 100.0 }
+        setCanvasTargetSize(width: targetW, height: targetH)
+    }
+
+    func expandCanvasToPercent(_ percent: Double) {
+        let clamped = max(100, percent)
+        setCanvasTargetPercent(widthPercent: clamped, heightPercent: clamped)
+        let size = document.canvasSize
+        showStatus("캔버스 확장됨 (\(Int(clamped))% · \(Int(size.width)) × \(Int(size.height)) px)")
+    }
+
+    func setCanvasExpansionPercent(
+        top: Double? = nil,
+        bottom: Double? = nil,
+        left: Double? = nil,
+        right: Double? = nil,
+        recordUndo: Bool = false
+    ) {
+        let orig = document.originalCanvasSize
+        setCanvasExpansion(
+            top: top.map { orig.height * CGFloat(max(0, $0)) / 100.0 },
+            bottom: bottom.map { orig.height * CGFloat(max(0, $0)) / 100.0 },
+            left: left.map { orig.width * CGFloat(max(0, $0)) / 100.0 },
+            right: right.map { orig.width * CGFloat(max(0, $0)) / 100.0 },
+            recordUndo: recordUndo
+        )
+    }
+
+    func finishExpand() {
+        selectedTool = .select
     }
 
     func expandCanvasUniformly(by amount: CGFloat) {
