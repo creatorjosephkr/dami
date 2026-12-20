@@ -157,7 +157,7 @@ struct InspectorView: View {
                 get: { props.isDashed },
                 set: { val in updateShape(id: id) { $0.isDashed = val } }
             ))
-            if props.kind == .line || props.kind == .arrow || props.kind == .curvedArrow {
+            if props.kind == .line || props.kind == .polyline || props.kind == .arrow || props.kind == .curvedArrow {
                 Picker("시작 모양", selection: Binding(
                     get: { props.arrowStartStyle },
                     set: { v in updateShape(id: id) { $0.arrowStartStyle = v } }
@@ -176,6 +176,11 @@ struct InspectorView: View {
                         Text(st.displayName).tag(st)
                     }
                 }
+            }
+            if props.kind == .polyline {
+                Text("⌘ 누른 채 클릭: 앵커 추가 · ⌘ 떼기: 완료\n앵커 드래그: 위치 이동 (⇧ 수직/수평)")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
             if props.kind == .curvedArrow {
                 Text("더블클릭/우클릭: 중간 앵커 추가\n앵커 드래그: 곡선 조절\n앵커 우클릭: 삭제")

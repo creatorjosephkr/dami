@@ -100,6 +100,7 @@ final class EditorCanvasNSView: NSView {
     private var rotationStartAngle: Double = 0
     private var rotationInitialValue: Double = 0
     private var isDraggingSelection = false
+    private var isOptionDragDuplicate = false
     private var isCreatingLayer = false
     private var isMarqueeSelecting = false
     private var isPanning = false
@@ -121,6 +122,8 @@ final class EditorCanvasNSView: NSView {
 
     // Curved arrow pen creation & anchor editing
     private var draftCurvedPoints: [CGPoint] = []
+    private var draftPolylinePoints: [CGPoint] = []
+    private var isCommandPolylineDrawing = false
     private var hoverDocPoint: CGPoint?
     private var activeAnchorIndex: Int?
     private var selectedAnchorIndex: Int?
@@ -274,6 +277,15 @@ final class EditorCanvasNSView: NSView {
                 let rect = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(c.x - s.x), height: abs(c.y - s.y)).insetBy(dx: -12, dy: -12)
                 let previewLayer = CanvasLayer(frame: rect, startPoint: s, endPoint: c, content: .shape(props))
                 CanvasRenderer.drawLayer(previewLayer, cg: cg)
+            } else if tool == .polyline {
+                var props = ShapeProperties.default(kind: .polyline)
+                props.strokeColor = viewModel.activeShapeColor
+                props.strokeWidth = viewModel.activeShapeWidth
+                let pts = [s, c]
+                let frame = boundingRect(for: pts).insetBy(dx: -12, dy: -12)
+                let previewLayer = CanvasLayer(frame: frame, controlPoints: pts, content: .shape(props))
+                CanvasRenderer.drawLayer(previewLayer, cg: cg)
+                drawAnchorHandles(points: pts, cg: cg)
             } else if tool == .curvedArrow {
                 var props = ShapeProperties.default(kind: .curvedArrow)
                 props.strokeColor = viewModel.activeShapeColor
@@ -298,6 +310,25 @@ final class EditorCanvasNSView: NSView {
                 cg.setLineDash(phase: 0, lengths: [4, 4])
                 cg.stroke(previewRect)
             }
+        }
+
+        // Draw live Command-key polyline draft preview
+        if !draftPolylinePoints.isEmpty {
+            var previewPts = draftPolylinePoints
+            if let hover = hoverDocPoint,
+               let last = draftPolylinePoints.last,
+               hypot(hover.x - last.x, hover.y - last.y) > 2 {
+                previewPts.append(hover)
+            }
+            if previewPts.count >= 2 {
+                var props = ShapeProperties.default(kind: .polyline)
+                props.strokeColor = viewModel.activeShapeColor
+                props.strokeWidth = viewModel.activeShapeWidth
+                let frame = boundingRect(for: previewPts).insetBy(dx: -12, dy: -12)
+                let previewLayer = CanvasLayer(frame: frame, controlPoints: previewPts, content: .shape(props))
+                CanvasRenderer.drawLayer(previewLayer, cg: cg)
+            }
+            drawAnchorHandles(points: draftPolylinePoints, highlightedIndex: draftPolylinePoints.count - 1, cg: cg)
         }
 
         // Draw crop overlay when crop tool is active
@@ -369,6 +400,10 @@ final class EditorCanvasNSView: NSView {
                    selIdx < pts.count {
                     drawBezierHandles(for: layer, anchorIndex: selIdx, cg: cg)
                 }
+                drawAnchorHandles(points: pts, highlightedIndex: selectedAnchorIndex, cg: cg)
+                return
+            }
+            if p.kind == .polyline, let pts = layer.controlPoints {
                 drawAnchorHandles(points: pts, highlightedIndex: selectedAnchorIndex, cg: cg)
                 return
             }
@@ -525,6 +560,9 @@ final class EditorCanvasNSView: NSView {
             let s = layer.startPoint ?? CGPoint(x: layer.frame.minX, y: layer.frame.minY)
             let e = layer.endPoint ?? CGPoint(x: layer.frame.maxX, y: layer.frame.maxY)
             return distanceToSegment(pt: point, a: s, b: e) <= tol
+        case .polyline:
+            guard let pts = layer.controlPoints, pts.count >= 2 else { return false }
+            return distanceToPolyline(pt: point, points: pts) <= tol
         case .curvedArrow:
             guard let pts = layer.controlPoints, pts.count >= 2 else { return false }
             return closestCurveSegment(to: point, controlPoints: pts, handles: layer.handleOffsets).distance <= tol
@@ -539,6 +577,13 @@ final class EditorCanvasNSView: NSView {
                     let e = layer.endPoint ?? CGPoint(x: layer.frame.maxX, y: layer.frame.maxY)
                     let tol = max(10 / zoom, CGFloat(p.strokeWidth) * 0.7)
                     if distanceToSegment(pt: point, a: s, b: e) <= tol {
+                        return layer
+                    }
+                    continue
+                }
+                if p.kind == .polyline, let pts = layer.controlPoints, pts.count >= 2 {
+                    let tol = max(12 / zoom, CGFloat(p.strokeWidth) * 0.9)
+                    if distanceToPolyline(pt: point, points: pts) <= tol {
                         return layer
                     }
                     continue
@@ -769,7 +814,7 @@ final class EditorCanvasNSView: NSView {
     }
 
     private func hitTestRotationZone(at point: CGPoint, in layer: CanvasLayer) -> Bool {
-        if case .shape(let p) = layer.content, p.kind == .line || p.kind == .arrow || p.kind == .curvedArrow {
+        if case .shape(let p) = layer.content, p.kind == .line || p.kind == .polyline || p.kind == .arrow || p.kind == .curvedArrow {
             return false
         }
         let f = layer.frame
@@ -842,6 +887,7 @@ final class EditorCanvasNSView: NSView {
             viewModel.selectedTool == .rectangle ||
             viewModel.selectedTool == .ellipse ||
             viewModel.selectedTool == .line ||
+            viewModel.selectedTool == .polyline ||
             viewModel.selectedTool == .arrow ||
             viewModel.selectedTool == .curvedArrow ||
             viewModel.selectedTool == .mosaic
@@ -873,6 +919,12 @@ final class EditorCanvasNSView: NSView {
                     return
                 }
             }
+            if case .shape(let p) = layer.content, p.kind == .polyline {
+                if hitTestAnchorIndex(at: pt, in: layer) != nil {
+                    NSCursor.crosshair.set()
+                    return
+                }
+            }
             if viewModel.selectedTool == .select && hitTestRotationZone(at: pt, in: layer) {
                 Self.rotationCursor.set()
                 return
@@ -885,6 +937,14 @@ final class EditorCanvasNSView: NSView {
         }
         if viewModel.selectedTool == .curvedArrow && !draftCurvedPoints.isEmpty {
             hoverDocPoint = pt
+            needsDisplay = true
+        }
+        if viewModel.selectedTool == .polyline && !draftPolylinePoints.isEmpty {
+            if let last = draftPolylinePoints.last, event.modifierFlags.contains(.shift) {
+                hoverDocPoint = constrainedPoint(from: last, to: pt, tool: .polyline, shift: true)
+            } else {
+                hoverDocPoint = pt
+            }
             needsDisplay = true
         }
     }
@@ -1020,6 +1080,7 @@ final class EditorCanvasNSView: NSView {
         activeEndpointIndex = nil
         isRotatingSelection = false
         isDraggingSelection = false
+        isOptionDragDuplicate = event.modifierFlags.contains(.option)
         isCreatingLayer = false
         isMarqueeSelecting = false
 
@@ -1048,6 +1109,24 @@ final class EditorCanvasNSView: NSView {
             initialExpandState = viewModel.document.canvasExpansion
             pushedUndoForExpandDrag = false
             return
+        }
+
+        if tool == .polyline {
+            if event.modifierFlags.contains(.command) {
+                isCommandPolylineDrawing = true
+                let nextPt: CGPoint
+                if let last = draftPolylinePoints.last, event.modifierFlags.contains(.shift) {
+                    nextPt = constrainedPoint(from: last, to: pt, tool: .polyline, shift: true)
+                } else {
+                    nextPt = pt
+                }
+                draftPolylinePoints.append(nextPt)
+                hoverDocPoint = nextPt
+                needsDisplay = true
+                return
+            } else if !draftPolylinePoints.isEmpty {
+                finishDraftPolyline()
+            }
         }
 
         if tool == .stamp {
@@ -1240,6 +1319,16 @@ final class EditorCanvasNSView: NSView {
                         return
                     }
                 }
+                if case .shape(let p) = layer.content, p.kind == .polyline {
+                    if let anchorIdx = hitTestAnchorIndex(at: pt, in: layer) {
+                        selectedAnchorIndex = anchorIdx
+                        activeAnchorIndex = anchorIdx
+                        viewModel.pushUndoSnapshot()
+                        pushedUndoForDrag = true
+                        needsDisplay = true
+                        return
+                    }
+                }
                 if let endIdx = hitTestEndpointIndex(at: pt, in: layer) {
                     activeEndpointIndex = endIdx
                     viewModel.pushUndoSnapshot()
@@ -1278,7 +1367,7 @@ final class EditorCanvasNSView: NSView {
         guard shift else { return current }
         let dx = current.x - start.x
         let dy = current.y - start.y
-        if tool == .line || tool == .arrow || tool == .curvedArrow {
+        if tool == .line || tool == .polyline || tool == .arrow || tool == .curvedArrow {
             // Snap strictly to horizontal or vertical
             if abs(dx) >= abs(dy) {
                 return CGPoint(x: current.x, y: start.y)
@@ -1443,6 +1532,16 @@ final class EditorCanvasNSView: NSView {
             return
         }
 
+        if isCommandPolylineDrawing && !draftPolylinePoints.isEmpty {
+            if let last = draftPolylinePoints.last, isShift {
+                hoverDocPoint = constrainedPoint(from: last, to: rawCurrent, tool: .polyline, shift: true)
+            } else {
+                hoverDocPoint = rawCurrent
+            }
+            needsDisplay = true
+            return
+        }
+
         if let bh = activeBezierHandle,
            viewModel.selectedLayerIDs.count == 1,
            let id = viewModel.selectedLayerIDs.first {
@@ -1480,7 +1579,25 @@ final class EditorCanvasNSView: NSView {
            let id = viewModel.selectedLayerIDs.first {
             viewModel.updateLayer(id: id) { layer in
                 guard var pts = layer.controlPoints, anchorIdx < pts.count else { return }
-                pts[anchorIdx] = current
+                var targetPt = rawCurrent
+                if isShift, case .shape(let p) = layer.content, p.kind == .polyline {
+                    let refPt: CGPoint?
+                    if anchorIdx > 0 {
+                        refPt = pts[anchorIdx - 1]
+                    } else if pts.count > 1 {
+                        refPt = pts[1]
+                    } else {
+                        refPt = nil
+                    }
+                    if let ref = refPt {
+                        if abs(rawCurrent.x - ref.x) >= abs(rawCurrent.y - ref.y) {
+                            targetPt = CGPoint(x: rawCurrent.x, y: ref.y)
+                        } else {
+                            targetPt = CGPoint(x: ref.x, y: rawCurrent.y)
+                        }
+                    }
+                }
+                pts[anchorIdx] = targetPt
                 layer.controlPoints = pts
                 layer.frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
             }
@@ -1546,16 +1663,37 @@ final class EditorCanvasNSView: NSView {
             if !pushedUndoForDrag {
                 viewModel.pushUndoSnapshot()
                 pushedUndoForDrag = true
+                if isOptionDragDuplicate || event.modifierFlags.contains(.option) {
+                    isOptionDragDuplicate = true
+                    duplicateSelectionForDrag()
+                }
+            }
+            if isOptionDragDuplicate {
+                NSCursor.dragCopy.set()
+            }
+            let moveDX: CGFloat
+            let moveDY: CGFloat
+            if isShift {
+                if abs(dx) >= abs(dy) {
+                    moveDX = dx
+                    moveDY = 0
+                } else {
+                    moveDX = 0
+                    moveDY = dy
+                }
+            } else {
+                moveDX = dx
+                moveDY = dy
             }
             for (id, orig) in initialLayerFrames {
                 viewModel.updateLayer(id: id) { layer in
-                    layer.frame = orig.offsetBy(dx: dx, dy: dy)
+                    layer.frame = orig.offsetBy(dx: moveDX, dy: moveDY)
                     if let pts = initialLinePoints[id] {
-                        layer.startPoint = CGPoint(x: pts.0.x + dx, y: pts.0.y + dy)
-                        layer.endPoint = CGPoint(x: pts.1.x + dx, y: pts.1.y + dy)
+                        layer.startPoint = CGPoint(x: pts.0.x + moveDX, y: pts.0.y + moveDY)
+                        layer.endPoint = CGPoint(x: pts.1.x + moveDX, y: pts.1.y + moveDY)
                     }
                     if let cpts = initialControlPoints[id] {
-                        layer.controlPoints = cpts.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+                        layer.controlPoints = cpts.map { CGPoint(x: $0.x + moveDX, y: $0.y + moveDY) }
                     }
                 }
             }
@@ -1584,6 +1722,25 @@ final class EditorCanvasNSView: NSView {
             return
         }
 
+        if isCommandPolylineDrawing {
+            let rawEnd = docPoint(from: event)
+            if let last = draftPolylinePoints.last {
+                let endPt = event.modifierFlags.contains(.shift)
+                    ? constrainedPoint(from: last, to: rawEnd, tool: .polyline, shift: true)
+                    : rawEnd
+                if hypot(endPt.x - last.x, endPt.y - last.y) > 8 {
+                    draftPolylinePoints.append(endPt)
+                    hoverDocPoint = endPt
+                }
+            }
+            if !event.modifierFlags.contains(.command) {
+                finishDraftPolyline()
+            } else {
+                needsDisplay = true
+            }
+            return
+        }
+
         if activeCropEdge != nil {
             activeCropEdge = nil
             needsDisplay = true
@@ -1605,8 +1762,12 @@ final class EditorCanvasNSView: NSView {
             activeAnchorIndex = nil
             activeBezierHandle = nil
             activeEndpointIndex = nil
+            if isOptionDragDuplicate {
+                NSCursor.arrow.set()
+            }
             isRotatingSelection = false
             isDraggingSelection = false
+            isOptionDragDuplicate = false
             isCreatingLayer = false
             isMarqueeSelecting = false
             needsDisplay = true
@@ -1641,6 +1802,15 @@ final class EditorCanvasNSView: NSView {
                 let bounds = rect.insetBy(dx: -12, dy: -12)
                 let layer = CanvasLayer(frame: bounds, startPoint: start, endPoint: end, content: .shape(props))
                 viewModel.addLayer(layer)
+            } else if tool == .polyline {
+                guard hypot(end.x - start.x, end.y - start.y) > 8 else { return }
+                var props = ShapeProperties.default(kind: .polyline)
+                props.strokeColor = viewModel.activeShapeColor
+                props.strokeWidth = viewModel.activeShapeWidth
+                let pts = [start, end]
+                let frame = boundingRect(for: pts).insetBy(dx: -12, dy: -12)
+                let layer = CanvasLayer(frame: frame, controlPoints: pts, content: .shape(props))
+                viewModel.addLayer(layer)
             } else if tool == .curvedArrow {
                 guard hypot(end.x - start.x, end.y - start.y) > 8 else { return }
                 var props = ShapeProperties.default(kind: .curvedArrow)
@@ -1669,6 +1839,44 @@ final class EditorCanvasNSView: NSView {
                 viewModel.addLayer(layer)
             }
         }
+    }
+
+    private func duplicateSelectionForDrag() {
+        let sourceIDs = Set(initialLayerFrames.keys)
+        let sourceLayers = viewModel.document.layers.filter { sourceIDs.contains($0.id) }
+        guard !sourceLayers.isEmpty else { return }
+
+        var newSelectedIDs: Set<UUID> = []
+        var newInitialFrames: [UUID: CGRect] = [:]
+        var newInitialLines: [UUID: (CGPoint, CGPoint)] = [:]
+        var newInitialControls: [UUID: [CGPoint]] = [:]
+
+        for layer in sourceLayers {
+            let copy = CanvasLayer(
+                frame: layer.frame,
+                startPoint: layer.startPoint,
+                endPoint: layer.endPoint,
+                controlPoints: layer.controlPoints,
+                handleOffsets: layer.handleOffsets,
+                rotation: layer.rotation,
+                opacity: layer.opacity,
+                content: layer.content
+            )
+            viewModel.document.layers.append(copy)
+            newSelectedIDs.insert(copy.id)
+            newInitialFrames[copy.id] = copy.frame
+            if let sp = copy.startPoint, let ep = copy.endPoint {
+                newInitialLines[copy.id] = (sp, ep)
+            }
+            if let pts = copy.controlPoints {
+                newInitialControls[copy.id] = pts
+            }
+        }
+
+        initialLayerFrames = newInitialFrames
+        initialLinePoints = newInitialLines
+        initialControlPoints = newInitialControls
+        viewModel.selectedLayerIDs = newSelectedIDs
     }
 
     private func placeStamp(at point: CGPoint) {
@@ -1769,6 +1977,36 @@ final class EditorCanvasNSView: NSView {
         menu.addItem(withTitle: "삭제", action: #selector(deleteItem), keyEquivalent: "")
         menu.items.forEach { $0.target = self }
         return menu
+    }
+
+    private func distanceToPolyline(pt: CGPoint, points: [CGPoint]) -> CGFloat {
+        guard points.count >= 2 else { return .greatestFiniteMagnitude }
+        var best: CGFloat = .greatestFiniteMagnitude
+        for i in 0..<(points.count - 1) {
+            best = min(best, distanceToSegment(pt: pt, a: points[i], b: points[i + 1]))
+        }
+        return best
+    }
+
+    private func finishDraftPolyline() {
+        if draftPolylinePoints.count == 1,
+           let first = draftPolylinePoints.first,
+           let hover = hoverDocPoint,
+           hypot(hover.x - first.x, hover.y - first.y) > 8 {
+            draftPolylinePoints.append(hover)
+        }
+        if draftPolylinePoints.count >= 2 {
+            var props = ShapeProperties.default(kind: .polyline)
+            props.strokeColor = viewModel.activeShapeColor
+            props.strokeWidth = viewModel.activeShapeWidth
+            let frame = boundingRect(for: draftPolylinePoints).insetBy(dx: -12, dy: -12)
+            let layer = CanvasLayer(frame: frame, controlPoints: draftPolylinePoints, content: .shape(props))
+            viewModel.addLayer(layer)
+        }
+        draftPolylinePoints.removeAll()
+        hoverDocPoint = nil
+        isCommandPolylineDrawing = false
+        needsDisplay = true
     }
 
     private func finishCurvedArrow() {
@@ -1955,6 +2193,18 @@ final class EditorCanvasNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if viewModel.selectedTool == .polyline && !draftPolylinePoints.isEmpty {
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+                finishDraftPolyline()
+                return
+            } else if event.keyCode == 53 { // ESC
+                draftPolylinePoints.removeAll()
+                hoverDocPoint = nil
+                isCommandPolylineDrawing = false
+                needsDisplay = true
+                return
+            }
+        }
         if viewModel.selectedTool == .curvedArrow {
             if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
                 finishCurvedArrow()
@@ -2012,6 +2262,13 @@ final class EditorCanvasNSView: NSView {
         default:
             super.keyDown(with: event)
         }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if !draftPolylinePoints.isEmpty && !event.modifierFlags.contains(.command) {
+            finishDraftPolyline()
+        }
+        super.flagsChanged(with: event)
     }
 
     override func keyUp(with event: NSEvent) {

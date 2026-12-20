@@ -41,6 +41,26 @@ struct MainEditorView: View {
                                 .padding(8)
                         }
 
+                        if viewModel.selectedTool == .polyline {
+                            VStack {
+                                Text("command 키를 누른 상태에서 그리다가 command 키를 놓으면 완료됩니다.")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 10)
+                                    .background(Color(red: 1.0, green: 161.0 / 255.0, blue: 0.0))
+                                    .cornerRadius(12)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12)
+                                            .stroke(Color.black, lineWidth: 1.5)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: 4)
+                                    .padding(.top, 14)
+                                Spacer()
+                            }
+                            .allowsHitTesting(false)
+                        }
+
                         if !viewModel.statusMessage.isEmpty {
                             Text(viewModel.statusMessage)
                                 .font(.caption.weight(.medium))
@@ -50,6 +70,7 @@ struct MainEditorView: View {
                                 .background(Color.black.opacity(0.75))
                                 .cornerRadius(14)
                                 .padding(.bottom, 14)
+                                .allowsHitTesting(false)
                         }
                     }
                     .onAppear { canvasViewportSize = geo.size }
@@ -142,6 +163,9 @@ struct MainEditorView: View {
                     Group {
                         if tool == .curvedArrow {
                             CurvedArrowToolIcon()
+                                .frame(width: 20, height: 20)
+                        } else if tool == .polyline {
+                            PolylineToolIcon()
                                 .frame(width: 20, height: 20)
                         } else {
                             Image(systemName: tool.systemImage)
@@ -515,6 +539,38 @@ private struct CurvedArrowToolIcon: View {
             head.addLine(to: pt(21, 19))
             head.addLine(to: pt(18, 22))
             context.stroke(head, with: .foreground, style: style)
+        }
+    }
+}
+
+/// Crisp vector icon for the Polyline (꺾은선) tool.
+private struct PolylineToolIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let s = min(size.width, size.height) / 24.0
+            let ox = (size.width - 24.0 * s) / 2.0
+            let oy = (size.height - 24.0 * s) / 2.0
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: ox + x * s, y: oy + y * s)
+            }
+
+            let pts = [pt(4, 18), pt(9, 8), pt(15, 16), pt(20, 6)]
+            var line = Path()
+            line.move(to: pts[0])
+            for p in pts.dropFirst() {
+                line.addLine(to: p)
+            }
+            context.stroke(
+                line,
+                with: .foreground,
+                style: StrokeStyle(lineWidth: 2.0 * s, lineCap: .round, lineJoin: .round)
+            )
+
+            let r = 2.1 * s
+            for p in pts {
+                let dot = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+                context.fill(Path(ellipseIn: dot), with: .foreground)
+            }
         }
     }
 }

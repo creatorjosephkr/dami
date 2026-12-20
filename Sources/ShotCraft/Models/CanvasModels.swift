@@ -277,6 +277,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
     case rectangle
     case ellipse
     case line
+    case polyline
     case arrow
     case curvedArrow
     case text
@@ -295,6 +296,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
         case .rectangle: return "사각형"
         case .ellipse: return "원"
         case .line: return "선"
+        case .polyline: return "꺾은선"
         case .arrow: return "화살표"
         case .curvedArrow: return "곡선 화살표"
         case .text: return "텍스트"
@@ -313,6 +315,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
         case .rectangle: return "rectangle"
         case .ellipse: return "circle"
         case .line: return "line.diagonal"
+        case .polyline: return "point.topleft.down.to.point.bottomright.curvepath"
         case .arrow: return "arrow.up.right"
         case .curvedArrow: return "scribble.variable"
         case .text: return "textformat"
@@ -327,6 +330,7 @@ enum ShapeKind: String, Codable, CaseIterable {
     case rectangle
     case ellipse
     case line
+    case polyline
     case arrow
     case curvedArrow
 }
@@ -704,6 +708,7 @@ struct CanvasLayer: Identifiable, Equatable {
             case .rectangle: return "사각형"
             case .ellipse: return "원"
             case .line: return "선"
+            case .polyline: return "꺾은선"
             case .arrow: return "화살표"
             case .curvedArrow: return "곡선 화살표"
             }

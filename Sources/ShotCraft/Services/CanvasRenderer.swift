@@ -251,7 +251,7 @@ enum CanvasRenderer {
 
         // Wrap multi-part strokes (line/arrow/curvedArrow) with semi-transparent color
         // in a transparency layer so overlapping cap/shaft/head do NOT double-darken.
-        let isStrokeOnly = props.kind == .line || props.kind == .arrow || props.kind == .curvedArrow
+        let isStrokeOnly = props.kind == .line || props.kind == .polyline || props.kind == .arrow || props.kind == .curvedArrow
         let strokeAlpha = CGFloat(props.strokeColor.alpha)
         let useStrokeGroup = isStrokeOnly && strokeAlpha < 0.999
         let effectiveStrokeCG: CGColor
@@ -305,6 +305,23 @@ enum CanvasRenderer {
             cg.strokePath()
             if props.arrowStartStyle == .dot {
                 drawStartDot(at: start, lineWidth: CGFloat(max(1, props.strokeWidth)), color: effectiveStrokeCG, cg: cg)
+            }
+
+        case .polyline:
+            guard let pts = layer.controlPoints, pts.count >= 2 else { break }
+            let lineWidth = CGFloat(max(1, props.strokeWidth))
+            cg.setLineCap(props.arrowStartStyle == .round ? .round : .butt)
+            cg.setLineJoin(.round)
+            cg.setStrokeColor(effectiveStrokeCG)
+            cg.setLineWidth(lineWidth)
+            cg.move(to: pts[0])
+            for i in 1..<pts.count {
+                cg.addLine(to: pts[i])
+            }
+            cg.strokePath()
+            if props.arrowStartStyle == .dot, let first = pts.first {
+                cg.setLineDash(phase: 0, lengths: [])
+                drawStartDot(at: first, lineWidth: lineWidth, color: effectiveStrokeCG, cg: cg)
             }
 
         case .arrow:
