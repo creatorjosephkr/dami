@@ -24,12 +24,13 @@ enum ExportService {
     }
 
     @MainActor
-    static func saveWithPanel(document: CanvasDocument, settings: AppSettings, preferredFormat: ExportImageFormat? = nil) {
+    @discardableResult
+    static func saveWithPanel(document: CanvasDocument, settings: AppSettings, preferredFormat: ExportImageFormat? = nil) -> Bool {
         let format = preferredFormat ?? settings.model.defaultExportFormat
         let panel = NSSavePanel()
         panel.title = "이미지 저장"
         panel.nameFieldStringValue = settings.generateFilename(ext: format.rawValue)
-        panel.allowedContentTypes = format == .png ? [.png] : [.jpeg]
+        panel.allowedContentTypes = [.png, .jpeg]
 
         // Format switcher accessory view
         let accessory = NSStackView()
@@ -44,7 +45,7 @@ enum ExportService {
         accessory.frame = NSRect(x: 0, y: 0, width: 220, height: 32)
         panel.accessoryView = accessory
 
-        guard panel.runModal() == .OK, let targetURL = panel.url else { return }
+        guard panel.runModal() == .OK, let targetURL = panel.url else { return false }
 
         let chosenFormat: ExportImageFormat = popup.indexOfSelectedItem == 0 ? .png : .jpg
         let bgColor: NSColor? = chosenFormat == .jpg ? settings.model.jpgBackgroundColor.nsColor : nil
@@ -60,16 +61,27 @@ enum ExportService {
             rendered,
             format: chosenFormat,
             jpgQuality: settings.model.jpgQuality
-        ) else { return }
+        ) else { return false }
 
         let finalURL = targetURL.deletingPathExtension().appendingPathExtension(chosenFormat.rawValue)
-        try? data.write(to: finalURL, options: .atomic)
+        do {
+            try data.write(to: finalURL, options: .atomic)
+            return true
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "이미지 저장 실패"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "확인")
+            alert.runModal()
+            return false
+        }
     }
 
     @MainActor
     static func autoSaveIfEnabled(document: CanvasDocument, settings: AppSettings) {
         guard settings.model.autoSaveToFile else { return }
-        let folderURL = URL(fileURLWithPath: settings.model.autoSaveFolder, isDirectory: true)
+        let folderURL = URL(fileURLWithPath: settings.model.autoSaveFolder, isDirectory: true).standardizedFileURL
         try? FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
 
         let format = settings.model.defaultExportFormat
@@ -88,11 +100,14 @@ enum ExportService {
         ) else { return }
 
         let filename = settings.generateFilename(ext: format.rawValue)
-        var targetURL = folderURL.appendingPathComponent(filename)
+        var targetURL = folderURL.appendingPathComponent(filename).standardizedFileURL
+        guard targetURL.deletingLastPathComponent() == folderURL else { return }
         var counter = 1
         while FileManager.default.fileExists(atPath: targetURL.path) {
             let base = (filename as NSString).deletingPathExtension
-            targetURL = folderURL.appendingPathComponent("\(base)_\(counter).\(format.rawValue)")
+            let nextURL = folderURL.appendingPathComponent("\(base)_\(counter).\(format.rawValue)").standardizedFileURL
+            guard nextURL.deletingLastPathComponent() == folderURL else { return }
+            targetURL = nextURL
             counter += 1
         }
         try? data.write(to: targetURL, options: .atomic)

@@ -35,23 +35,27 @@ openssl req -x509 -newkey rsa:2048 -nodes \
     -days 3650 \
     -config "${TMP_DIR}/cert.conf" >/dev/null 2>&1
 
+P12_PASS="$(openssl rand -hex 24)"
+P12_PASS_FILE="${TMP_DIR}/p12.pass"
+umask 077
+printf '%s' "${P12_PASS}" > "${P12_PASS_FILE}"
+
+openssl pkcs12 -export \
+    -inkey "${TMP_DIR}/key.pem" \
+    -in "${TMP_DIR}/cert.pem" \
+    -out "${TMP_DIR}/cert.p12" \
+    -name "${CERT_NAME}" \
+    -passout "file:${P12_PASS_FILE}" >/dev/null 2>&1 || \
 openssl pkcs12 -export -legacy \
     -inkey "${TMP_DIR}/key.pem" \
     -in "${TMP_DIR}/cert.pem" \
     -out "${TMP_DIR}/cert.p12" \
     -name "${CERT_NAME}" \
-    -passout pass:shotcraft >/dev/null 2>&1 || \
-openssl pkcs12 -export \
-    -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 \
-    -inkey "${TMP_DIR}/key.pem" \
-    -in "${TMP_DIR}/cert.pem" \
-    -out "${TMP_DIR}/cert.p12" \
-    -name "${CERT_NAME}" \
-    -passout pass:shotcraft >/dev/null 2>&1
+    -passout "file:${P12_PASS_FILE}" >/dev/null 2>&1
 
 security import "${TMP_DIR}/cert.p12" \
     -k "${KEYCHAIN}" \
-    -P "shotcraft" \
+    -P "${P12_PASS}" \
     -T /usr/bin/codesign \
     -T /usr/bin/security >/dev/null
 

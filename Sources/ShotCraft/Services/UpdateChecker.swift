@@ -54,7 +54,7 @@ final class UpdateChecker: ObservableObject {
                 let remoteVer = Self.normalizeVersion(release.tag_name)
                 let localVer = Self.normalizeVersion(self.currentVersion)
                 self.latestVersion = remoteVer
-                self.releaseURL = URL(string: release.html_url) ?? Self.releasesPageURL
+                self.releaseURL = Self.validatedReleaseURL(from: release.html_url)
                 self.releaseNotes = release.body ?? ""
 
                 if Self.isVersion(remoteVer, newerThan: localVer) {
@@ -77,7 +77,17 @@ final class UpdateChecker: ObservableObject {
     }
 
     func openReleasePage() {
-        NSWorkspace.shared.open(releaseURL)
+        NSWorkspace.shared.open(Self.validatedReleaseURL(from: releaseURL.absoluteString))
+    }
+
+    private static func validatedReleaseURL(from raw: String) -> URL {
+        guard let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com",
+              url.path.lowercased().hasPrefix("/\(repoOwner.lowercased())/\(repoName.lowercased())/") else {
+            return releasesPageURL
+        }
+        return url
     }
 
     private func presentUpdateAlert(version: String, url: URL) {

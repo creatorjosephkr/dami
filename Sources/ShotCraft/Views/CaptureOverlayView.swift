@@ -5,6 +5,7 @@ final class CaptureOverlayCoordinator {
     private var windows: [NSWindow] = []
     private var regionCompletion: ((CGRect?, NSScreen?) -> Void)?
     private var windowCompletion: ((CapturedWindowInfo?) -> Void)?
+    private var hasPushedCursor = false
 
     static let cameraCursor: NSCursor = {
         let size = NSSize(width: 28, height: 24)
@@ -56,7 +57,10 @@ final class CaptureOverlayCoordinator {
             overlay.makeKeyAndOrderFront(nil)
             windows.append(overlay)
         }
-        Self.cameraCursor.push()
+        if !hasPushedCursor {
+            Self.cameraCursor.push()
+            hasPushedCursor = true
+        }
     }
 
     func beginWindowCapture(windows list: [CapturedWindowInfo], completion: @escaping (CapturedWindowInfo?) -> Void) {
@@ -74,7 +78,10 @@ final class CaptureOverlayCoordinator {
             overlay.makeKeyAndOrderFront(nil)
             windows.append(overlay)
         }
-        Self.cameraCursor.push()
+        if !hasPushedCursor {
+            Self.cameraCursor.push()
+            hasPushedCursor = true
+        }
     }
 
     private func dismissAll() {
@@ -82,7 +89,10 @@ final class CaptureOverlayCoordinator {
             w.orderOut(nil)
         }
         windows.removeAll()
-        NSCursor.pop()
+        if hasPushedCursor {
+            NSCursor.pop()
+            hasPushedCursor = false
+        }
     }
 }
 

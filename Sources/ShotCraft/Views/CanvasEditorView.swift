@@ -103,6 +103,8 @@ final class EditorCanvasNSView: NSView {
     private var isMarqueeSelecting = false
     private var isPanning = false
     private var isSpacePressed = false
+    private var pushedOpenHandCursor = false
+    private var pushedClosedHandCursor = false
     private var panStartScreenPoint: NSPoint?
     private var panStartOrigin: NSPoint?
     private var initialLayerFrames: [UUID: CGRect] = [:]
@@ -223,10 +225,11 @@ final class EditorCanvasNSView: NSView {
         cg.scaleBy(x: zoom, y: zoom)
 
         // Render document image (non-destructive, preserving alpha + shadow + mosaic + watermark)
+        let renderScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         let rendered = CanvasRenderer.renderDocument(
             viewModel.document,
             watermark: viewModel.settings.model.watermark,
-            scale: 1.0,
+            scale: renderScale,
             includeWatermark: true,
             backgroundColor: nil
         )
@@ -498,7 +501,7 @@ final class EditorCanvasNSView: NSView {
             return distanceToSegment(pt: point, a: s, b: e) <= tol
         case .curvedArrow:
             guard let pts = layer.controlPoints, pts.count >= 2 else { return false }
-            return closestCurveSegment(to: point, controlPoints: pts).distance <= tol
+            return closestCurveSegment(to: point, controlPoints: pts, handles: layer.handleOffsets).distance <= tol
         }
     }
 
@@ -516,7 +519,7 @@ final class EditorCanvasNSView: NSView {
                 }
                 if p.kind == .curvedArrow, let pts = layer.controlPoints, pts.count >= 2 {
                     let tol = max(14 / zoom, CGFloat(p.strokeWidth) * 1.1)
-                    if closestCurveSegment(to: point, controlPoints: pts).distance <= tol {
+                    if closestCurveSegment(to: point, controlPoints: pts, handles: layer.handleOffsets).distance <= tol {
                         return layer
                     }
                     continue
@@ -882,7 +885,10 @@ final class EditorCanvasNSView: NSView {
             isPanning = true
             panStartScreenPoint = event.locationInWindow
             panStartOrigin = enclosingScrollView?.contentView.bounds.origin
-            NSCursor.closedHand.push()
+            if !pushedClosedHandCursor {
+                NSCursor.closedHand.push()
+                pushedClosedHandCursor = true
+            }
             return
         }
 
@@ -1290,27 +1296,47 @@ final class EditorCanvasNSView: NSView {
                 pushedUndoForDrag = true
             }
             var newFrame = orig
+            let minSide: CGFloat = 12
             switch handle {
             case .topLeft:
-                newFrame.origin.x += dx
-                newFrame.origin.y += dy
-                newFrame.size.width -= dx
-                newFrame.size.height -= dy
+                let clampedW = max(minSide, orig.width - dx)
+                let clampedH = max(minSide, orig.height - dy)
+                newFrame.origin.x = orig.maxX - clampedW
+                newFrame.origin.y = orig.maxY - clampedH
+                newFrame.size.width = clampedW
+                newFrame.size.height = clampedH
             case .topRight:
-                newFrame.origin.y += dy
-                newFrame.size.width += dx
-                newFrame.size.height -= dy
+                let clampedW = max(minSide, orig.width + dx)
+                let clampedH = max(minSide, orig.height - dy)
+                newFrame.origin.y = orig.maxY - clampedH
+                newFrame.size.width = clampedW
+                newFrame.size.height = clampedH
             case .bottomLeft:
-                newFrame.origin.x += dx
-                newFrame.size.width -= dx
-                newFrame.size.height += dy
+                let clampedW = max(minSide, orig.width - dx)
+                let clampedH = max(minSide, orig.height + dy)
+                newFrame.origin.x = orig.maxX - clampedW
+                newFrame.size.width = clampedW
+                newFrame.size.height = clampedH
             case .bottomRight:
-                newFrame.size.width += dx
-                newFrame.size.height += dy
+                newFrame.size.width = max(minSide, orig.width + dx)
+                newFrame.size.height = max(minSide, orig.height + dy)
             }
-            if newFrame.width < 12 { newFrame.size.width = 12 }
-            if newFrame.height < 12 { newFrame.size.height = 12 }
-            viewModel.updateLayer(id: id) { $0.frame = newFrame }
+            let origLine = initialLinePoints[id]
+            viewModel.updateLayer(id: id) { layer in
+                layer.frame = newFrame
+                if let (sp, ep) = origLine, orig.width > 0, orig.height > 0 {
+                    let sx = newFrame.width / orig.width
+                    let sy = newFrame.height / orig.height
+                    layer.startPoint = CGPoint(
+                        x: newFrame.minX + (sp.x - orig.minX) * sx,
+                        y: newFrame.minY + (sp.y - orig.minY) * sy
+                    )
+                    layer.endPoint = CGPoint(
+                        x: newFrame.minX + (ep.x - orig.minX) * sx,
+                        y: newFrame.minY + (ep.y - orig.minY) * sy
+                    )
+                }
+            }
             needsDisplay = true
             return
         }
@@ -1346,7 +1372,14 @@ final class EditorCanvasNSView: NSView {
             isPanning = false
             panStartScreenPoint = nil
             panStartOrigin = nil
-            NSCursor.pop()
+            if pushedClosedHandCursor {
+                NSCursor.pop()
+                pushedClosedHandCursor = false
+            }
+            if !isSpacePressed && pushedOpenHandCursor {
+                NSCursor.pop()
+                pushedOpenHandCursor = false
+            }
             return
         }
 
@@ -1535,7 +1568,7 @@ final class EditorCanvasNSView: NSView {
         viewModel.pushUndoSnapshot()
         viewModel.updateLayer(id: id) { layer in
             guard var pts = layer.controlPoints, pts.count >= 2 else { return }
-            let hit = closestCurveSegment(to: pt, controlPoints: pts)
+            let hit = closestCurveSegment(to: pt, controlPoints: pts, handles: layer.handleOffsets)
             let insertIdx = min(pts.count - 1, max(1, hit.segmentIndex + 1))
             pts.insert(pt, at: insertIdx)
             var handles = layer.handleOffsets ?? Array(repeating: .auto, count: pts.count - 1)
@@ -1549,19 +1582,15 @@ final class EditorCanvasNSView: NSView {
         needsDisplay = true
     }
 
-    private func closestCurveSegment(to pt: CGPoint, controlPoints pts: [CGPoint]) -> (segmentIndex: Int, distance: CGFloat) {
+    private func closestCurveSegment(to pt: CGPoint, controlPoints pts: [CGPoint], handles: [BezierHandleOffset]? = nil) -> (segmentIndex: Int, distance: CGFloat) {
         var bestSeg = 0
         var bestDist = CGFloat.greatestFiniteMagnitude
         let samplesPerSeg = 16
 
         for i in 0..<(pts.count - 1) {
-            let p0 = i > 0 ? pts[i - 1] : pts[i]
             let p1 = pts[i]
             let p2 = pts[i + 1]
-            let p3 = (i + 2 < pts.count) ? pts[i + 2] : p2
-
-            let cp1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6.0, y: p1.y + (p2.y - p0.y) / 6.0)
-            let cp2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6.0, y: p2.y - (p3.y - p1.y) / 6.0)
+            let (cp1, cp2) = CanvasRenderer.segmentControlPoints(points: pts, handles: handles, segmentIndex: i)
 
             var prev = p1
             for step in 1...samplesPerSeg {
@@ -1694,7 +1723,10 @@ final class EditorCanvasNSView: NSView {
         if event.keyCode == 49 { // Space
             if !isSpacePressed {
                 isSpacePressed = true
-                NSCursor.openHand.push()
+                if !pushedOpenHandCursor {
+                    NSCursor.openHand.push()
+                    pushedOpenHandCursor = true
+                }
             }
             return
         }
@@ -1723,8 +1755,9 @@ final class EditorCanvasNSView: NSView {
     override func keyUp(with event: NSEvent) {
         if event.keyCode == 49 && isSpacePressed { // Space
             isSpacePressed = false
-            if !isPanning {
+            if !isPanning && pushedOpenHandCursor {
                 NSCursor.pop()
+                pushedOpenHandCursor = false
             }
             return
         }

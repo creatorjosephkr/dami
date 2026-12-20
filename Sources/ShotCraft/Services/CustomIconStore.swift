@@ -23,6 +23,8 @@ final class CustomIconStore: ObservableObject {
         loadIndex()
     }
 
+    private static let maxImportFileSize: Int64 = 20 * 1024 * 1024
+
     private func loadIndex() {
         guard let data = try? Data(contentsOf: indexURL),
               let decoded = try? JSONDecoder().decode([CustomIconItem].self, from: data) else {
@@ -30,7 +32,7 @@ final class CustomIconStore: ObservableObject {
             return
         }
         items = decoded.filter { item in
-            let url = baseDirectory.appendingPathComponent(item.fileName)
+            guard let url = safeFileURL(for: item.fileName) else { return false }
             return fileManager.fileExists(atPath: url.path)
         }
     }
@@ -41,14 +43,30 @@ final class CustomIconStore: ObservableObject {
         }
     }
 
-    func fileURL(for item: CustomIconItem) -> URL {
-        baseDirectory.appendingPathComponent(item.fileName)
+    private func safeFileURL(for fileName: String) -> URL? {
+        guard !fileName.isEmpty,
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              fileName != ".",
+              fileName != ".." else {
+            return nil
+        }
+        let candidate = baseDirectory.appendingPathComponent(fileName).standardizedFileURL
+        let baseStd = baseDirectory.standardizedFileURL
+        guard candidate.deletingLastPathComponent() == baseStd else {
+            return nil
+        }
+        return candidate
+    }
+
+    func fileURL(for item: CustomIconItem) -> URL? {
+        safeFileURL(for: item.fileName)
     }
 
     func image(for id: UUID) -> NSImage? {
         if let cached = imageCache[id] { return cached }
-        guard let item = items.first(where: { $0.id == id }) else { return nil }
-        let url = fileURL(for: item)
+        guard let item = items.first(where: { $0.id == id }),
+              let url = fileURL(for: item) else { return nil }
         guard let img = NSImage(contentsOf: url) else { return nil }
         imageCache[id] = img
         return img
@@ -77,16 +95,31 @@ final class CustomIconStore: ObservableObject {
         let didAccess = sourceURL.startAccessingSecurityScopedResource()
         defer { if didAccess { sourceURL.stopAccessingSecurityScopedResource() } }
 
+        let attrs = try fileManager.attributesOfItem(atPath: sourceURL.path)
+        if let fileSize = attrs[.size] as? NSNumber, fileSize.int64Value > Self.maxImportFileSize {
+            throw NSError(
+                domain: "CustomIconStore",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "아이콘 파일 크기는 20MB를 초과할 수 없습니다."]
+            )
+        }
+
         try fileManager.copyItem(at: sourceURL, to: destinationURL)
+
+        guard let img = NSImage(contentsOf: destinationURL), img.size.width > 0, img.size.height > 0 else {
+            try? fileManager.removeItem(at: destinationURL)
+            throw NSError(
+                domain: "CustomIconStore",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "유효한 이미지 파일이 아닙니다."]
+            )
+        }
 
         let name = sourceURL.deletingPathExtension().lastPathComponent
         let item = CustomIconItem(id: id, name: name, fileName: fileName, format: format)
         items.append(item)
         saveIndex()
-
-        if let img = NSImage(contentsOf: destinationURL) {
-            imageCache[id] = img
-        }
+        imageCache[id] = img
         return item
     }
 
@@ -101,8 +134,9 @@ final class CustomIconStore: ObservableObject {
     func deleteIcon(id: UUID) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         let item = items.remove(at: idx)
-        let url = fileURL(for: item)
-        try? fileManager.removeItem(at: url)
+        if let url = fileURL(for: item) {
+            try? fileManager.removeItem(at: url)
+        }
         imageCache.removeValue(forKey: id)
         saveIndex()
     }

@@ -86,10 +86,12 @@ final class EmbeddedFontManager: ObservableObject {
            FileManager.default.fileExists(atPath: resURL.path) {
             return resURL
         }
-        let devURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("fonts", isDirectory: true)
-        if FileManager.default.fileExists(atPath: devURL.path) {
-            return devURL
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        for dirName in ["Fonts", "fonts"] {
+            let devURL = cwd.appendingPathComponent(dirName, isDirectory: true)
+            if FileManager.default.fileExists(atPath: devURL.path) {
+                return devURL
+            }
         }
         return nil
     }

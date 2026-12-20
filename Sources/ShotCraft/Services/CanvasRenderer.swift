@@ -3,6 +3,23 @@ import CoreImage
 
 enum CanvasRenderer {
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private static let watermarkCacheLock = NSLock()
+    private static var watermarkImageCache: (path: String, modified: Date?, image: NSImage)?
+
+    private static func cachedWatermarkImage(at path: String) -> NSImage? {
+        guard !path.isEmpty else { return nil }
+        let modDate = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate]) as? Date
+        watermarkCacheLock.lock()
+        defer { watermarkCacheLock.unlock() }
+        if let cached = watermarkImageCache, cached.path == path, cached.modified == modDate {
+            return cached.image
+        }
+        guard let img = NSImage(contentsOfFile: path), img.size.width > 0, img.size.height > 0 else {
+            return nil
+        }
+        watermarkImageCache = (path, modDate, img)
+        return img
+    }
 
     /// Renders the entire CanvasDocument into an NSImage preserving transparency (alpha channel).
     /// Uses top-left logical coordinates matching the editor canvas.
@@ -941,9 +958,7 @@ enum CanvasRenderer {
             NSGraphicsContext.restoreGraphicsState()
 
         case .image:
-            guard !config.imagePath.isEmpty,
-                  let img = NSImage(contentsOfFile: config.imagePath),
-                  img.size.width > 0, img.size.height > 0 else {
+            guard let img = cachedWatermarkImage(at: config.imagePath) else {
                 cg.restoreGState()
                 return
             }

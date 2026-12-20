@@ -105,7 +105,9 @@ final class EditorViewModel: ObservableObject {
         let response = alert.runModal()
         switch response {
         case .alertFirstButtonReturn:
-            ExportService.saveWithPanel(document: document, settings: settings)
+            guard ExportService.saveWithPanel(document: document, settings: settings) else {
+                return false
+            }
             resetDocument()
             return true
         case .alertSecondButtonReturn:
@@ -438,19 +440,49 @@ final class EditorViewModel: ObservableObject {
             }
         }
 
+        func moveLayer(at index: Int, dx: CGFloat, dy: CGFloat) {
+            guard dx != 0 || dy != 0 else { return }
+            document.layers[index].frame = document.layers[index].frame.offsetBy(dx: dx, dy: dy)
+            if let sp = document.layers[index].startPoint {
+                document.layers[index].startPoint = CGPoint(x: sp.x + dx, y: sp.y + dy)
+            }
+            if let ep = document.layers[index].endPoint {
+                document.layers[index].endPoint = CGPoint(x: ep.x + dx, y: ep.y + dy)
+            }
+            if let pts = document.layers[index].controlPoints {
+                document.layers[index].controlPoints = pts.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+            }
+        }
+
         switch alignment {
         case .left:
-            for i in indices { document.layers[i].frame.origin.x = targetRect.minX }
+            for i in indices {
+                moveLayer(at: i, dx: targetRect.minX - document.layers[i].frame.origin.x, dy: 0)
+            }
         case .centerHorizontal:
-            for i in indices { document.layers[i].frame.origin.x = targetRect.midX - document.layers[i].frame.width / 2 }
+            for i in indices {
+                let targetX = targetRect.midX - document.layers[i].frame.width / 2
+                moveLayer(at: i, dx: targetX - document.layers[i].frame.origin.x, dy: 0)
+            }
         case .right:
-            for i in indices { document.layers[i].frame.origin.x = targetRect.maxX - document.layers[i].frame.width }
+            for i in indices {
+                let targetX = targetRect.maxX - document.layers[i].frame.width
+                moveLayer(at: i, dx: targetX - document.layers[i].frame.origin.x, dy: 0)
+            }
         case .top:
-            for i in indices { document.layers[i].frame.origin.y = targetRect.minY }
+            for i in indices {
+                moveLayer(at: i, dx: 0, dy: targetRect.minY - document.layers[i].frame.origin.y)
+            }
         case .centerVertical:
-            for i in indices { document.layers[i].frame.origin.y = targetRect.midY - document.layers[i].frame.height / 2 }
+            for i in indices {
+                let targetY = targetRect.midY - document.layers[i].frame.height / 2
+                moveLayer(at: i, dx: 0, dy: targetY - document.layers[i].frame.origin.y)
+            }
         case .bottom:
-            for i in indices { document.layers[i].frame.origin.y = targetRect.maxY - document.layers[i].frame.height }
+            for i in indices {
+                let targetY = targetRect.maxY - document.layers[i].frame.height
+                moveLayer(at: i, dx: 0, dy: targetY - document.layers[i].frame.origin.y)
+            }
         case .distributeHorizontal:
             guard indices.count >= 3 else { return }
             let sorted = indices.sorted { document.layers[$0].frame.minX < document.layers[$1].frame.minX }
@@ -460,7 +492,7 @@ final class EditorViewModel: ObservableObject {
             let gap = ((lastMaxX - firstMinX) - totalWidth) / CGFloat(sorted.count - 1)
             var currentX = firstMinX
             for idx in sorted {
-                document.layers[idx].frame.origin.x = currentX
+                moveLayer(at: idx, dx: currentX - document.layers[idx].frame.origin.x, dy: 0)
                 currentX += document.layers[idx].frame.width + gap
             }
         case .distributeVertical:
@@ -472,7 +504,7 @@ final class EditorViewModel: ObservableObject {
             let gap = ((lastMaxY - firstMinY) - totalHeight) / CGFloat(sorted.count - 1)
             var currentY = firstMinY
             for idx in sorted {
-                document.layers[idx].frame.origin.y = currentY
+                moveLayer(at: idx, dx: 0, dy: currentY - document.layers[idx].frame.origin.y)
                 currentY += document.layers[idx].frame.height + gap
             }
         }

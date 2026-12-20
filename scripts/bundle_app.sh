@@ -31,7 +31,12 @@ if [ -d "spon" ]; then
 fi
 
 # Bundle embedded fonts referenced by fonts.md (skip zip archives)
-if [ -d "fonts" ]; then
+if [ -d "Fonts" ]; then
+    mkdir -p "${RESOURCES}/Fonts"
+    cp -f Fonts/*.ttf "${RESOURCES}/Fonts/" 2>/dev/null || true
+    cp -f Fonts/*.otf "${RESOURCES}/Fonts/" 2>/dev/null || true
+    cp -f Fonts/fonts.md "${RESOURCES}/Fonts/" 2>/dev/null || true
+elif [ -d "fonts" ]; then
     mkdir -p "${RESOURCES}/Fonts"
     cp -f fonts/*.ttf "${RESOURCES}/Fonts/" 2>/dev/null || true
     cp -f fonts/*.otf "${RESOURCES}/Fonts/" 2>/dev/null || true

@@ -70,16 +70,30 @@ final class AppSettings: ObservableObject {
         let now = Date()
 
         // Replace common date tokens if present
-        let formatted: String
+        let rawFormatted: String
         if template.contains("yyyy") || template.contains("HH") {
             formatter.dateFormat = template
                 .replacingOccurrences(of: "Dami_", with: "'Dami_'")
                 .replacingOccurrences(of: "ShotCraft_", with: "'ShotCraft_'")
-            formatted = formatter.string(from: now)
+            rawFormatted = formatter.string(from: now)
         } else {
             formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-            formatted = "\(template)_\(formatter.string(from: now))"
+            rawFormatted = "\(template)_\(formatter.string(from: now))"
         }
-        return "\(formatted).\(ext)"
+
+        let sanitized = Self.sanitizeFilenameComponent(rawFormatted)
+        let safeExt = Self.sanitizeFilenameComponent(ext)
+        let base = sanitized.isEmpty ? "Dami_\(Int(now.timeIntervalSince1970))" : sanitized
+        return safeExt.isEmpty ? base : "\(base).\(safeExt)"
+    }
+
+    private static func sanitizeFilenameComponent(_ value: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "/\\:\0")
+        let cleaned = value
+            .components(separatedBy: forbidden)
+            .joined(separator: "_")
+            .replacingOccurrences(of: "..", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "."))
     }
 }
