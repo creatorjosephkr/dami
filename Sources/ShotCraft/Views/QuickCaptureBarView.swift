@@ -17,6 +17,8 @@ struct QuickCaptureBarView: View {
                 .frame(width: 14, height: 34)
                 .help("드래그하여 이동")
 
+            timerControl
+
             barButton(title: "전체 화면", systemImage: "display") {
                 onOpenEditorBind()
                 viewModel.startFullScreenCaptureFlow(append: false)
@@ -31,8 +33,6 @@ struct QuickCaptureBarView: View {
                 onOpenEditorBind()
                 viewModel.startWindowCapture(append: false)
             }
-
-            timerControl
 
             barButton(title: "이미지 열기", systemImage: "photo") {
                 onOpenEditorBind()
