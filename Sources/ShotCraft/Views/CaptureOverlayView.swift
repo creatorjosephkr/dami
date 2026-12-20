@@ -6,6 +6,12 @@ final class CaptureOverlayCoordinator {
     private var regionCompletion: ((CGRect?, NSScreen?) -> Void)?
     private var windowCompletion: ((CapturedWindowInfo?) -> Void)?
     private var hasPushedCursor = false
+    private var localKeyMonitor: Any?
+    private var globalKeyMonitor: Any?
+
+    deinit {
+        removeEscapeMonitors()
+    }
 
     static let cameraCursor: NSCursor = {
         let size = NSSize(width: 28, height: 24)
@@ -42,12 +48,12 @@ final class CaptureOverlayCoordinator {
         return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
     }()
 
-    func beginRegionCapture(completion: @escaping (CGRect?, NSScreen?) -> Void) {
+    func beginRegionCapture(delaySeconds: Int = 0, completion: @escaping (CGRect?, NSScreen?) -> Void) {
         self.regionCompletion = completion
         dismissAll()
 
         for screen in NSScreen.screens {
-            let overlay = RegionOverlayWindow(screen: screen) { [weak self] rect, targetScreen in
+            let overlay = RegionOverlayWindow(screen: screen, delaySeconds: delaySeconds) { [weak self] rect, targetScreen in
                 guard let self else { return }
                 let cb = self.regionCompletion
                 self.regionCompletion = nil
@@ -61,14 +67,16 @@ final class CaptureOverlayCoordinator {
             Self.cameraCursor.push()
             hasPushedCursor = true
         }
+        NSApp.activate(ignoringOtherApps: true)
+        installEscapeMonitors()
     }
 
-    func beginWindowCapture(windows list: [CapturedWindowInfo], completion: @escaping (CapturedWindowInfo?) -> Void) {
+    func beginWindowCapture(windows list: [CapturedWindowInfo], delaySeconds: Int = 0, completion: @escaping (CapturedWindowInfo?) -> Void) {
         self.windowCompletion = completion
         dismissAll()
 
         for screen in NSScreen.screens {
-            let overlay = WindowPickerOverlayWindow(screen: screen, windows: list) { [weak self] info in
+            let overlay = WindowPickerOverlayWindow(screen: screen, windows: list, delaySeconds: delaySeconds) { [weak self] info in
                 guard let self else { return }
                 let cb = self.windowCompletion
                 self.windowCompletion = nil
@@ -82,9 +90,51 @@ final class CaptureOverlayCoordinator {
             Self.cameraCursor.push()
             hasPushedCursor = true
         }
+        NSApp.activate(ignoringOtherApps: true)
+        installEscapeMonitors()
+    }
+
+    func cancelActiveCapture() {
+        let regionCb = regionCompletion
+        let windowCb = windowCompletion
+        regionCompletion = nil
+        windowCompletion = nil
+        dismissAll()
+        regionCb?(nil, nil)
+        windowCb?(nil)
+    }
+
+    private func installEscapeMonitors() {
+        removeEscapeMonitors()
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 { // ESC
+                self?.cancelActiveCapture()
+                return nil
+            }
+            return event
+        }
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 { // ESC
+                DispatchQueue.main.async { [weak self] in
+                    self?.cancelActiveCapture()
+                }
+            }
+        }
+    }
+
+    private func removeEscapeMonitors() {
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            localKeyMonitor = nil
+        }
+        if let monitor = globalKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalKeyMonitor = nil
+        }
     }
 
     private func dismissAll() {
+        removeEscapeMonitors()
         for w in windows {
             w.orderOut(nil)
         }
@@ -118,21 +168,28 @@ private class OverlayBaseWindow: NSWindow {
 }
 
 private final class RegionOverlayWindow: OverlayBaseWindow {
-    init(screen: NSScreen, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
+    init(screen: NSScreen, delaySeconds: Int = 0, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
         super.init(screen: screen)
-        let view = RegionSelectionView(frame: NSRect(origin: .zero, size: screen.frame.size), screen: screen, onFinish: onFinish)
+        let view = RegionSelectionView(
+            frame: NSRect(origin: .zero, size: screen.frame.size),
+            screen: screen,
+            delaySeconds: delaySeconds,
+            onFinish: onFinish
+        )
         self.contentView = view
     }
 }
 
 private final class RegionSelectionView: NSView {
     private let screenRef: NSScreen
+    private let delaySeconds: Int
     private let onFinish: (CGRect?, NSScreen?) -> Void
     private var startPoint: CGPoint?
     private var currentPoint: CGPoint?
 
-    init(frame: NSRect, screen: NSScreen, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
+    init(frame: NSRect, screen: NSScreen, delaySeconds: Int = 0, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
         self.screenRef = screen
+        self.delaySeconds = delaySeconds
         self.onFinish = onFinish
         super.init(frame: frame)
     }
@@ -165,7 +222,10 @@ private final class RegionSelectionView: NSView {
         bounds.fill()
 
         guard let s = startPoint, let c = currentPoint else {
-            drawHint("드래그하여 영역 지정 · ESC 취소")
+            let hint = delaySeconds > 0
+                ? "드래그하여 영역 지정 (지정 후 \(delaySeconds)초 뒤 캡처) · ESC 취소"
+                : "드래그하여 영역 지정 · ESC 취소"
+            drawHint(hint)
             return
         }
 
@@ -251,9 +311,15 @@ private final class RegionSelectionView: NSView {
 }
 
 private final class WindowPickerOverlayWindow: OverlayBaseWindow {
-    init(screen: NSScreen, windows: [CapturedWindowInfo], onFinish: @escaping (CapturedWindowInfo?) -> Void) {
+    init(screen: NSScreen, windows: [CapturedWindowInfo], delaySeconds: Int = 0, onFinish: @escaping (CapturedWindowInfo?) -> Void) {
         super.init(screen: screen)
-        let view = WindowPickerView(frame: NSRect(origin: .zero, size: screen.frame.size), screen: screen, windows: windows, onFinish: onFinish)
+        let view = WindowPickerView(
+            frame: NSRect(origin: .zero, size: screen.frame.size),
+            screen: screen,
+            windows: windows,
+            delaySeconds: delaySeconds,
+            onFinish: onFinish
+        )
         self.contentView = view
     }
 }
@@ -261,12 +327,14 @@ private final class WindowPickerOverlayWindow: OverlayBaseWindow {
 private final class WindowPickerView: NSView {
     private let screenRef: NSScreen
     private let windows: [CapturedWindowInfo]
+    private let delaySeconds: Int
     private let onFinish: (CapturedWindowInfo?) -> Void
     private var hoveredWindow: CapturedWindowInfo?
 
-    init(frame: NSRect, screen: NSScreen, windows: [CapturedWindowInfo], onFinish: @escaping (CapturedWindowInfo?) -> Void) {
+    init(frame: NSRect, screen: NSScreen, windows: [CapturedWindowInfo], delaySeconds: Int = 0, onFinish: @escaping (CapturedWindowInfo?) -> Void) {
         self.screenRef = screen
         self.windows = windows
+        self.delaySeconds = delaySeconds
         self.onFinish = onFinish
         super.init(frame: frame)
     }
@@ -339,6 +407,24 @@ private final class WindowPickerView: NSView {
             NSColor.black.withAlphaComponent(0.75).setFill()
             NSBezierPath(roundedRect: badge, xRadius: 8, yRadius: 8).fill()
             title.draw(at: NSPoint(x: badge.minX + 12, y: badge.minY + 6), withAttributes: attrs)
+        }
+
+        if delaySeconds > 0 {
+            let hint = "캡처할 창 클릭 (클릭 후 \(delaySeconds)초 뒤 캡처) · ESC 취소" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 15, weight: .medium),
+                .foregroundColor: NSColor.white
+            ]
+            let size = hint.size(withAttributes: attrs)
+            let rect = NSRect(
+                x: bounds.midX - size.width / 2 - 16,
+                y: bounds.maxY - size.height - 90,
+                width: size.width + 32,
+                height: size.height + 18
+            )
+            NSColor.black.withAlphaComponent(0.72).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
+            hint.draw(at: NSPoint(x: rect.minX + 16, y: rect.minY + 9), withAttributes: attrs)
         }
     }
 

@@ -1528,11 +1528,23 @@ final class EditorCanvasNSView: NSView {
                 needsDisplay = true
             }
         }
-        guard !viewModel.selectedLayerIDs.isEmpty else { return nil }
 
         let menu = NSMenu()
         contextMenuDocPoint = pt
         contextMenuAnchorIndex = nil
+
+        if viewModel.selectedLayerIDs.isEmpty {
+            if viewModel.canPaste {
+                menu.addItem(withTitle: "여기에 붙여넣기", action: #selector(pasteAtContextMenuPoint), keyEquivalent: "v")
+            }
+            if !viewModel.document.layers.isEmpty {
+                menu.addItem(withTitle: "모두 선택", action: #selector(selectAllItems), keyEquivalent: "a")
+            }
+            guard !menu.items.isEmpty else { return nil }
+            menu.items.forEach { $0.target = self }
+            return menu
+        }
+
         if viewModel.selectedLayerIDs.count == 1,
            let layer = viewModel.primarySelectedLayer,
            case .shape(let p) = layer.content,
@@ -1546,12 +1558,18 @@ final class EditorCanvasNSView: NSView {
             }
             menu.addItem(.separator())
         }
+        menu.addItem(withTitle: "복사", action: #selector(copy(_:)), keyEquivalent: "c")
+        menu.addItem(withTitle: "잘라내기", action: #selector(cut(_:)), keyEquivalent: "x")
+        if viewModel.canPaste {
+            menu.addItem(withTitle: "붙여넣기", action: #selector(paste(_:)), keyEquivalent: "v")
+        }
+        menu.addItem(withTitle: "복제", action: #selector(duplicateItem), keyEquivalent: "d")
+        menu.addItem(.separator())
         menu.addItem(withTitle: "맨 앞으로 가져오기", action: #selector(bringToFront), keyEquivalent: "")
         menu.addItem(withTitle: "앞으로 가져오기", action: #selector(bringForward), keyEquivalent: "")
         menu.addItem(withTitle: "뒤로 보내기", action: #selector(sendBackward), keyEquivalent: "")
         menu.addItem(withTitle: "맨 뒤로 보내기", action: #selector(sendToBack), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "복제", action: #selector(duplicateItem), keyEquivalent: "d")
         menu.addItem(withTitle: "삭제", action: #selector(deleteItem), keyEquivalent: "")
         menu.items.forEach { $0.target = self }
         return menu
@@ -1656,6 +1674,29 @@ final class EditorCanvasNSView: NSView {
     @objc private func sendToBack() { viewModel.arrangeSelected(.sendToBack); needsDisplay = true }
     @objc private func duplicateItem() { viewModel.duplicateSelectedLayers(); needsDisplay = true }
     @objc private func deleteItem() { viewModel.deleteSelectedLayers(); needsDisplay = true }
+    @objc private func selectAllItems() { viewModel.selectAllLayers(); needsDisplay = true }
+    @objc private func pasteAtContextMenuPoint() { viewModel.pasteAction(at: contextMenuDocPoint); needsDisplay = true }
+
+    // Standard AppKit Edit responder actions
+    @objc func copy(_ sender: Any?) {
+        viewModel.copyAction()
+        needsDisplay = true
+    }
+
+    @objc func cut(_ sender: Any?) {
+        viewModel.cutSelectedLayers()
+        needsDisplay = true
+    }
+
+    @objc func paste(_ sender: Any?) {
+        viewModel.pasteAction()
+        needsDisplay = true
+    }
+
+    @objc override func selectAll(_ sender: Any?) {
+        viewModel.selectAllLayers()
+        needsDisplay = true
+    }
 
     // MARK: - Keyboard Nudge & Delete
 
@@ -1678,32 +1719,38 @@ final class EditorCanvasNSView: NSView {
         }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let keyCode = event.keyCode
 
         if flags == .command {
-            switch key {
-            case "c":
+            if key == "c" || keyCode == 8 {
                 viewModel.copyAction()
                 return true
-            case "v":
+            } else if key == "v" || keyCode == 9 {
                 viewModel.pasteAction()
                 needsDisplay = true
                 return true
-            case "x":
+            } else if key == "x" || keyCode == 7 {
                 viewModel.cutSelectedLayers()
                 needsDisplay = true
                 return true
-            case "z":
+            } else if key == "d" || keyCode == 2 {
+                viewModel.duplicateSelectedLayers()
+                needsDisplay = true
+                return true
+            } else if key == "a" || keyCode == 0 {
+                viewModel.selectAllLayers()
+                needsDisplay = true
+                return true
+            } else if key == "z" || keyCode == 6 {
                 viewModel.undo()
                 needsDisplay = true
                 return true
-            case "o":
+            } else if key == "o" || keyCode == 31 {
                 viewModel.importImageLayer()
                 needsDisplay = true
                 return true
-            default:
-                break
             }
-        } else if flags == [.command, .shift] && key == "z" {
+        } else if flags == [.command, .shift] && (key == "z" || keyCode == 6) {
             viewModel.redo()
             needsDisplay = true
             return true

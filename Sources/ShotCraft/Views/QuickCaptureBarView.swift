@@ -32,6 +32,8 @@ struct QuickCaptureBarView: View {
                 viewModel.startWindowCapture(append: false)
             }
 
+            timerControl
+
             barButton(title: "이미지 열기", systemImage: "photo") {
                 onOpenEditorBind()
                 viewModel.importImageLayer()
@@ -94,6 +96,70 @@ struct QuickCaptureBarView: View {
 
     private func onOpenEditorBind() {
         viewModel.onRequestShowEditor = onOpenEditor
+    }
+
+    @ViewBuilder
+    private var timerControl: some View {
+        if let remaining = viewModel.countdownRemaining {
+            Button {
+                viewModel.cancelCountdown()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("\(remaining)초")
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                }
+                .foregroundColor(theme.coralAccent)
+                .frame(width: 78, height: 34)
+                .background(theme.coralAccent.opacity(0.16))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(theme.coralAccent.opacity(0.5), lineWidth: 1)
+                )
+                .cornerRadius(8)
+            }
+            .buttonStyle(.plain)
+            .help("클릭하여 타이머 캡처 취소")
+        } else {
+            let isActive = viewModel.captureDelay != .none
+            Menu {
+                ForEach(CaptureDelayOption.allCases) { option in
+                    Button {
+                        viewModel.captureDelay = option
+                    } label: {
+                        if viewModel.captureDelay == option {
+                            Label(option.menuTitle, systemImage: "checkmark")
+                        } else {
+                            Text(option.menuTitle)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "timer")
+                        .font(.system(size: 13, weight: .medium))
+                    Text(viewModel.captureDelay.shortLabel)
+                        .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .opacity(0.75)
+                }
+                .foregroundColor(isActive ? theme.accent : theme.primaryText)
+                .frame(width: 78, height: 34)
+                .background(isActive ? theme.accent.opacity(0.16) : theme.buttonBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(isActive ? theme.accent.opacity(0.55) : Color.clear, lineWidth: 1)
+                )
+                .cornerRadius(8)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("캡처 지연 타이머 (없음 / 3초 / 5초)")
+        }
     }
 
     private func barButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {

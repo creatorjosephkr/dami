@@ -12,6 +12,30 @@ enum CurvedArrowEditMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum CaptureDelayOption: Int, Codable, CaseIterable, Identifiable {
+    case none = 0
+    case threeSeconds = 3
+    case fiveSeconds = 5
+
+    var id: Int { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .none: return "타이머"
+        case .threeSeconds: return "3초"
+        case .fiveSeconds: return "5초"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .none: return "지연 없음"
+        case .threeSeconds: return "3초 후 캡처"
+        case .fiveSeconds: return "5초 후 캡처"
+        }
+    }
+}
+
 @MainActor
 final class EditorViewModel: ObservableObject {
     @Published var document: CanvasDocument = .empty()
@@ -60,11 +84,31 @@ final class EditorViewModel: ObservableObject {
     @Published var availableDisplays: [SCDisplay] = []
     @Published var isAppendingCapture: Bool = false
 
+    // Delayed capture timer state
+    @Published var captureDelay: CaptureDelayOption = .none
+    @Published var countdownRemaining: Int? = nil
+    private var countdownTask: Task<Void, Never>?
+    private var countdownOverlay: CaptureCountdownOverlayController?
+    private var pendingDisplayPickerDelay: Int = 0
+
     // Undo / Redo stacks
     private var undoStack: [CanvasDocument] = []
     private var redoStack: [CanvasDocument] = []
     private var copiedLayers: [CanvasLayer] = []
+    private var copiedLayersPasteboardChangeCount: Int?
     private let maxUndoCount = 40
+
+    var canPasteLayers: Bool {
+        guard !copiedLayers.isEmpty else { return false }
+        if let count = copiedLayersPasteboardChangeCount {
+            return NSPasteboard.general.changeCount == count
+        }
+        return true
+    }
+
+    var canPaste: Bool {
+        canPasteLayers || NSImage(pasteboard: NSPasteboard.general) != nil
+    }
 
     private var overlayCoordinator: CaptureOverlayCoordinator?
     let settings = AppSettings.shared
@@ -86,6 +130,8 @@ final class EditorViewModel: ObservableObject {
         zoom = 1.0
         undoStack.removeAll()
         redoStack.removeAll()
+        copiedLayers.removeAll()
+        copiedLayersPasteboardChangeCount = nil
         statusMessage = ""
     }
 
@@ -147,22 +193,82 @@ final class EditorViewModel: ObservableObject {
 
     // MARK: - Capture Actions
 
+    func cancelCountdown() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        countdownRemaining = nil
+        countdownOverlay?.dismiss()
+        countdownOverlay = nil
+    }
+
+    private func runAfterDelay(
+        seconds: Int,
+        label: String,
+        on screen: NSScreen? = nil,
+        action: @escaping @MainActor () async -> Void
+    ) {
+        cancelCountdown()
+
+        guard seconds > 0 else {
+            Task { @MainActor in
+                await action()
+            }
+            return
+        }
+
+        let overlay = CaptureCountdownOverlayController()
+        self.countdownOverlay = overlay
+        self.countdownRemaining = seconds
+        overlay.show(seconds: seconds, label: label, on: screen) { [weak self] in
+            self?.cancelCountdown()
+        }
+
+        countdownTask = Task { @MainActor [weak self] in
+            for remaining in stride(from: seconds, through: 1, by: -1) {
+                guard let self, !Task.isCancelled else { return }
+                self.countdownRemaining = remaining
+                self.countdownOverlay?.update(remaining: remaining)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.countdownRemaining = nil
+            self.countdownOverlay?.dismiss()
+            self.countdownOverlay = nil
+            self.countdownTask = nil
+            // Allow WindowServer to clear the countdown HUD before capturing
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            await action()
+        }
+    }
+
     func startFullScreenCaptureFlow(append: Bool = false) {
+        cancelCountdown()
         isAppendingCapture = append
-        Task {
+        let delay = captureDelay.rawValue
+        Task { [weak self] in
+            guard let self else { return }
             do {
                 let displays = try await ScreenCaptureService.listDisplays()
                 if displays.count <= 1, let only = displays.first {
-                    let img = try await ScreenCaptureService.captureDisplay(only)
-                    applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
+                    self.runAfterDelay(seconds: delay, label: "전체 화면 캡처") { [weak self] in
+                        guard let self else { return }
+                        do {
+                            let img = try await ScreenCaptureService.captureDisplay(only)
+                            self.applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
+                        } catch {
+                            self.showStatus(error.localizedDescription)
+                        }
+                    }
                 } else {
+                    self.pendingDisplayPickerDelay = delay
                     self.availableDisplays = displays
                     self.showDisplayPicker = true
                     self.onRequestShowEditor?()
                     NSApp.activate(ignoringOtherApps: true)
                 }
             } catch {
-                showStatus(error.localizedDescription)
+                self.showStatus(error.localizedDescription)
             }
         }
     }
@@ -170,12 +276,15 @@ final class EditorViewModel: ObservableObject {
     func captureSelectedDisplay(_ display: SCDisplay) {
         showDisplayPicker = false
         let append = isAppendingCapture
-        Task {
+        let delay = pendingDisplayPickerDelay
+        pendingDisplayPickerDelay = 0
+        runAfterDelay(seconds: delay, label: "전체 화면 캡처") { [weak self] in
+            guard let self else { return }
             do {
                 let img = try await ScreenCaptureService.captureDisplay(display)
-                applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
+                self.applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
             } catch {
-                showStatus(error.localizedDescription)
+                self.showStatus(error.localizedDescription)
             }
         }
     }
@@ -183,25 +292,31 @@ final class EditorViewModel: ObservableObject {
     func captureAllDisplays() {
         showDisplayPicker = false
         let append = isAppendingCapture
+        let delay = pendingDisplayPickerDelay
+        pendingDisplayPickerDelay = 0
         let mode = settings.model.dualMonitorMode
-        Task {
+        runAfterDelay(seconds: delay, label: "전체 화면 캡처") { [weak self] in
+            guard let self else { return }
             do {
                 let img = try await ScreenCaptureService.captureAllDisplays(mode: mode)
-                applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
+                self.applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
             } catch {
-                showStatus(error.localizedDescription)
+                self.showStatus(error.localizedDescription)
             }
         }
     }
 
     func startRegionCapture(append: Bool = false) {
+        cancelCountdown()
         isAppendingCapture = append
+        let delay = captureDelay.rawValue
         overlayCoordinator = CaptureOverlayCoordinator()
-        overlayCoordinator?.beginRegionCapture { [weak self] rect, screen in
+        overlayCoordinator?.beginRegionCapture(delaySeconds: delay) { [weak self] rect, screen in
             guard let self else { return }
             self.overlayCoordinator = nil
             guard let rect else { return }
-            Task {
+            self.runAfterDelay(seconds: delay, label: "영역 캡처", on: screen) { [weak self] in
+                guard let self else { return }
                 do {
                     let displays = try await ScreenCaptureService.listDisplays()
                     let targetDisplay = self.findDisplay(for: screen, in: displays) ?? displays.first
@@ -216,27 +331,43 @@ final class EditorViewModel: ObservableObject {
     }
 
     func startWindowCapture(append: Bool = false) {
+        cancelCountdown()
         isAppendingCapture = append
+        let delay = captureDelay.rawValue
         Task { [weak self] in
             guard let self else { return }
             do {
                 let windows = try await ScreenCaptureService.listWindows()
                 self.overlayCoordinator = CaptureOverlayCoordinator()
-                self.overlayCoordinator?.beginWindowCapture(windows: windows) { [weak self] selected in
+                self.overlayCoordinator?.beginWindowCapture(windows: windows, delaySeconds: delay) { [weak self] selected in
                     guard let self else { return }
                     self.overlayCoordinator = nil
                     guard let selected else { return }
-                    Task {
-                        do {
-                            if let pid = selected.scWindow.owningApplication?.processID,
-                               let targetApp = NSRunningApplication(processIdentifier: pid) {
-                                targetApp.activate()
-                                try? await Task.sleep(nanoseconds: 220_000_000)
+                    if let pid = selected.scWindow.owningApplication?.processID,
+                       let targetApp = NSRunningApplication(processIdentifier: pid) {
+                        targetApp.activate()
+                    }
+                    if delay > 0 {
+                        self.runAfterDelay(seconds: delay, label: "창 캡처") { [weak self] in
+                            guard let self else { return }
+                            do {
+                                let latestWindows = (try? await ScreenCaptureService.listWindows()) ?? []
+                                let targetWindow = latestWindows.first { $0.id == selected.id } ?? selected
+                                let img = try await ScreenCaptureService.captureWindow(targetWindow)
+                                self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
+                            } catch {
+                                self.showStatus(error.localizedDescription)
                             }
-                            let img = try await ScreenCaptureService.captureWindow(selected)
-                            self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
-                        } catch {
-                            self.showStatus(error.localizedDescription)
+                        }
+                    } else {
+                        Task {
+                            do {
+                                try? await Task.sleep(nanoseconds: 220_000_000)
+                                let img = try await ScreenCaptureService.captureWindow(selected)
+                                self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
+                            } catch {
+                                self.showStatus(error.localizedDescription)
+                            }
                         }
                     }
                 }
@@ -727,15 +858,24 @@ final class EditorViewModel: ObservableObject {
 
     // MARK: - Copy / Cut / Paste & Save
 
+    func selectAllLayers() {
+        guard !document.layers.isEmpty else { return }
+        selectedLayerIDs = Set(document.layers.map(\.id))
+        selectedTool = .select
+        showStatus("개체 \(selectedLayerIDs.count)개를 모두 선택했습니다.")
+    }
+
     func copyAction() {
         if !selectedLayerIDs.isEmpty {
             copiedLayers = document.layers.filter { selectedLayerIDs.contains($0.id) }
-        }
-        // Always copy current rendered canvas image to system clipboard (PNG preserving transparency)
-        ExportService.copyToClipboard(document: document, settings: settings)
-        if !selectedLayerIDs.isEmpty {
-            showStatus("선택 개체 및 현재 캔버스가 복사되었습니다.")
+            // Also copy rendered canvas image to system clipboard (PNG preserving transparency)
+            ExportService.copyToClipboard(document: document, settings: settings)
+            copiedLayersPasteboardChangeCount = NSPasteboard.general.changeCount
+            showStatus("선택 개체 \(copiedLayers.count)개가 복사되었습니다.")
         } else {
+            copiedLayers.removeAll()
+            copiedLayersPasteboardChangeCount = nil
+            ExportService.copyToClipboard(document: document, settings: settings)
             showStatus("현재 캔버스가 클립보드에 복사되었습니다.")
         }
     }
@@ -743,34 +883,52 @@ final class EditorViewModel: ObservableObject {
     func cutSelectedLayers() {
         guard !selectedLayerIDs.isEmpty else { return }
         copiedLayers = document.layers.filter { selectedLayerIDs.contains($0.id) }
+        copiedLayersPasteboardChangeCount = NSPasteboard.general.changeCount
+        let count = copiedLayers.count
         deleteSelectedLayers()
-        showStatus("선택 개체를 잘라냈습니다.")
+        showStatus("선택 개체 \(count)개를 잘라냈습니다.")
     }
 
-    func pasteAction() {
-        // Prefer pasting in-app copied layers if present
-        if !copiedLayers.isEmpty {
+    private func clonedLayer(_ layer: CanvasLayer, dx: CGFloat, dy: CGFloat) -> CanvasLayer {
+        CanvasLayer(
+            frame: layer.frame.offsetBy(dx: dx, dy: dy),
+            startPoint: layer.startPoint.map { CGPoint(x: $0.x + dx, y: $0.y + dy) },
+            endPoint: layer.endPoint.map { CGPoint(x: $0.x + dx, y: $0.y + dy) },
+            controlPoints: layer.controlPoints?.map { CGPoint(x: $0.x + dx, y: $0.y + dy) },
+            handleOffsets: layer.handleOffsets,
+            rotation: layer.rotation,
+            opacity: layer.opacity,
+            content: layer.content
+        )
+    }
+
+    func pasteAction(at targetPoint: CGPoint? = nil) {
+        // Prefer pasting in-app copied layers if present and system clipboard hasn't changed externally
+        if canPasteLayers {
             pushUndoSnapshot()
+            let dx: CGFloat
+            let dy: CGFloat
+            if let targetPoint, let first = copiedLayers.first {
+                let unionRect = copiedLayers.dropFirst().reduce(first.frame) { $0.union($1.frame) }
+                dx = targetPoint.x - unionRect.midX
+                dy = targetPoint.y - unionRect.midY
+            } else {
+                dx = 20
+                dy = 20
+            }
+
             var newIDs: Set<UUID> = []
             var nextCopied: [CanvasLayer] = []
             for layer in copiedLayers {
-                let copy = CanvasLayer(
-                    frame: layer.frame.offsetBy(dx: 20, dy: 20),
-                    startPoint: layer.startPoint.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
-                    endPoint: layer.endPoint.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
-                    controlPoints: layer.controlPoints?.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
-                    handleOffsets: layer.handleOffsets,
-                    rotation: layer.rotation,
-                    opacity: layer.opacity,
-                    content: layer.content
-                )
+                let copy = clonedLayer(layer, dx: dx, dy: dy)
                 document.layers.append(copy)
                 newIDs.insert(copy.id)
                 nextCopied.append(copy)
             }
             copiedLayers = nextCopied
             selectedLayerIDs = newIDs
-            showStatus("개체를 붙여넣었습니다.")
+            selectedTool = .select
+            showStatus("개체 \(newIDs.count)개를 붙여넣었습니다.")
             return
         }
 
@@ -789,16 +947,22 @@ final class EditorViewModel: ObservableObject {
                 let targetW = min(image.size.width, baseW * 0.7)
                 let ratio = image.size.height / max(1, image.size.width)
                 let size = CGSize(width: max(40, targetW), height: max(40, targetW * ratio))
-                let origin = CGPoint(
-                    x: document.canvasSize.width / 2 - size.width / 2,
-                    y: document.canvasSize.height / 2 - size.height / 2
-                )
+                let origin: CGPoint
+                if let targetPoint {
+                    origin = CGPoint(x: targetPoint.x - size.width / 2, y: targetPoint.y - size.height / 2)
+                } else {
+                    origin = CGPoint(
+                        x: document.canvasSize.width / 2 - size.width / 2,
+                        y: document.canvasSize.height / 2 - size.height / 2
+                    )
+                }
                 let layer = CanvasLayer(
                     frame: CGRect(origin: origin, size: size),
                     content: .image(image, border: .none, shadow: .none)
                 )
                 document.layers.append(layer)
                 selectedLayerIDs = [layer.id]
+                selectedTool = .select
             }
             showStatus("클립보드 이미지를 붙여넣었습니다.")
         }

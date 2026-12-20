@@ -263,6 +263,53 @@ struct ShotCraftApp: App {
                     appDelegate.openSponsorWindow()
                 }
             }
+            CommandGroup(replacing: .pasteboard) {
+                Button("잘라내기") {
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil)
+                    } else if NSApp.keyWindow === appDelegate.editorWindow {
+                        appDelegate.viewModel.cutSelectedLayers()
+                    }
+                }
+                .keyboardShortcut("x", modifiers: .command)
+
+                Button("복사") {
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+                    } else if NSApp.keyWindow === appDelegate.editorWindow {
+                        appDelegate.viewModel.copyAction()
+                    }
+                }
+                .keyboardShortcut("c", modifiers: .command)
+
+                Button("붙여넣기") {
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                    } else if NSApp.keyWindow === appDelegate.editorWindow {
+                        appDelegate.viewModel.pasteAction()
+                    }
+                }
+                .keyboardShortcut("v", modifiers: .command)
+
+                Button("복제") {
+                    if NSApp.keyWindow === appDelegate.editorWindow,
+                       !(NSApp.keyWindow?.firstResponder is NSTextView) {
+                        appDelegate.viewModel.duplicateSelectedLayers()
+                    }
+                }
+                .keyboardShortcut("d", modifiers: .command)
+
+                Divider()
+
+                Button("모두 선택") {
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                    } else if NSApp.keyWindow === appDelegate.editorWindow {
+                        appDelegate.viewModel.selectAllLayers()
+                    }
+                }
+                .keyboardShortcut("a", modifiers: .command)
+            }
         }
     }
 }
