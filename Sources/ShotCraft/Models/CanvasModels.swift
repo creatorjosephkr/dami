@@ -669,6 +669,7 @@ struct BezierHandleOffset: Codable, Equatable {
 
 struct CanvasLayer: Identifiable, Equatable {
     let id: UUID
+    var groupID: UUID?
     var frame: CGRect // top-left origin in document coordinates
     var startPoint: CGPoint? // used for line/arrow
     var endPoint: CGPoint?   // used for line/arrow
@@ -680,6 +681,7 @@ struct CanvasLayer: Identifiable, Equatable {
 
     init(
         id: UUID = UUID(),
+        groupID: UUID? = nil,
         frame: CGRect,
         startPoint: CGPoint? = nil,
         endPoint: CGPoint? = nil,
@@ -690,6 +692,7 @@ struct CanvasLayer: Identifiable, Equatable {
         content: LayerContent
     ) {
         self.id = id
+        self.groupID = groupID
         self.frame = frame
         self.startPoint = startPoint
         self.endPoint = endPoint
@@ -721,6 +724,7 @@ struct CanvasLayer: Identifiable, Equatable {
 
     static func == (lhs: CanvasLayer, rhs: CanvasLayer) -> Bool {
         lhs.id == rhs.id &&
+        lhs.groupID == rhs.groupID &&
         lhs.frame == rhs.frame &&
         lhs.startPoint == rhs.startPoint &&
         lhs.endPoint == rhs.endPoint &&

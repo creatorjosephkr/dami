@@ -265,6 +265,15 @@ final class EditorCanvasNSView: NSView {
                 drawSelectionOverlay(for: layer, cg: cg)
             }
         }
+        if viewModel.selectedLayerIDs.count >= 2, let unionRect = selectionUnionRect {
+            cg.saveGState()
+            let padded = unionRect.insetBy(dx: -4 / zoom, dy: -4 / zoom)
+            cg.setStrokeColor(NSColor.systemBlue.withAlphaComponent(0.75).cgColor)
+            cg.setLineWidth(1.5 / zoom)
+            cg.setLineDash(phase: 0, lengths: [5 / zoom, 4 / zoom])
+            cg.stroke(padded)
+            cg.restoreGState()
+        }
 
         // Draw creation preview (real-time arrow/line/curvedArrow/rectangle/ellipse!)
         if isCreatingLayer, let s = dragStart, let c = dragCurrent {
@@ -379,6 +388,31 @@ final class EditorCanvasNSView: NSView {
         let x = max(6, min(bounds.width - barSize.width - 6, layer.frame.midX * zoom - barSize.width / 2))
         let y = max(6, layer.frame.minY * zoom - barSize.height - 10)
         host.frame = NSRect(origin: NSPoint(x: x, y: y), size: barSize)
+    }
+
+    private var selectionUnionRect: CGRect? {
+        let selected = viewModel.document.layers.filter { viewModel.selectedLayerIDs.contains($0.id) }
+        guard let first = selected.first else { return nil }
+        return selected.dropFirst().reduce(first.frame) { $0.union($1.frame) }
+    }
+
+    private func beginDraggingCurrentSelection() {
+        guard !viewModel.selectedLayerIDs.isEmpty else { return }
+        isDraggingSelection = true
+        initialLayerFrames = [:]
+        initialLinePoints = [:]
+        initialControlPoints = [:]
+        for id in viewModel.selectedLayerIDs {
+            if let l = viewModel.document.layers.first(where: { $0.id == id }) {
+                initialLayerFrames[id] = l.frame
+                if let sp = l.startPoint, let ep = l.endPoint {
+                    initialLinePoints[id] = (sp, ep)
+                }
+                if let pts = l.controlPoints {
+                    initialControlPoints[id] = pts
+                }
+            }
+        }
     }
 
     private func handleRects(for frame: CGRect) -> [ResizeHandle: CGRect] {
@@ -1266,30 +1300,22 @@ final class EditorCanvasNSView: NSView {
                     addCurvedAnchor()
                     return
                 }
+                let targetIDs = viewModel.expandedSelectionIDs(for: hit.id)
                 if event.modifierFlags.contains(.shift) {
-                    if viewModel.selectedLayerIDs.contains(hit.id) {
-                        viewModel.selectedLayerIDs.remove(hit.id)
+                    if targetIDs.isSubset(of: viewModel.selectedLayerIDs) {
+                        viewModel.selectedLayerIDs.subtract(targetIDs)
                     } else {
-                        viewModel.selectedLayerIDs.insert(hit.id)
+                        viewModel.selectedLayerIDs.formUnion(targetIDs)
                     }
                 } else if !viewModel.selectedLayerIDs.contains(hit.id) {
-                    viewModel.selectedLayerIDs = [hit.id]
+                    viewModel.selectedLayerIDs = targetIDs
                 }
-                isDraggingSelection = true
-                initialLayerFrames = [:]
-                initialLinePoints = [:]
-                initialControlPoints = [:]
-                for id in viewModel.selectedLayerIDs {
-                    if let l = viewModel.document.layers.first(where: { $0.id == id }) {
-                        initialLayerFrames[id] = l.frame
-                        if let sp = l.startPoint, let ep = l.endPoint {
-                            initialLinePoints[id] = (sp, ep)
-                        }
-                        if let pts = l.controlPoints {
-                            initialControlPoints[id] = pts
-                        }
-                    }
-                }
+                beginDraggingCurrentSelection()
+            } else if viewModel.selectedLayerIDs.count >= 2,
+                      !event.modifierFlags.contains(.shift),
+                      let unionRect = selectionUnionRect,
+                      unionRect.insetBy(dx: -6 / zoom, dy: -6 / zoom).contains(pt) {
+                beginDraggingCurrentSelection()
             } else {
                 selectedAnchorIndex = nil
                 if !event.modifierFlags.contains(.shift) {
@@ -1786,8 +1812,12 @@ final class EditorCanvasNSView: NSView {
         )
 
         if isMarqueeSelecting && rect.width > 4 && rect.height > 4 {
-            let hits = viewModel.document.layers.filter { $0.frame.intersects(rect) }.map(\.id)
-            viewModel.selectedLayerIDs = Set(hits)
+            let directHits = viewModel.document.layers.filter { $0.frame.intersects(rect) }.map(\.id)
+            var expandedHits: Set<UUID> = []
+            for id in directHits {
+                expandedHits.formUnion(viewModel.expandedSelectionIDs(for: id))
+            }
+            viewModel.selectedLayerIDs = expandedHits
             return
         }
 
@@ -1850,9 +1880,17 @@ final class EditorCanvasNSView: NSView {
         var newInitialFrames: [UUID: CGRect] = [:]
         var newInitialLines: [UUID: (CGPoint, CGPoint)] = [:]
         var newInitialControls: [UUID: [CGPoint]] = [:]
+        var groupIDMap: [UUID: UUID] = [:]
 
         for layer in sourceLayers {
+            let mappedGroupID: UUID? = layer.groupID.map { oldGID in
+                if let existing = groupIDMap[oldGID] { return existing }
+                let fresh = UUID()
+                groupIDMap[oldGID] = fresh
+                return fresh
+            }
             let copy = CanvasLayer(
+                groupID: mappedGroupID,
                 frame: layer.frame,
                 startPoint: layer.startPoint,
                 endPoint: layer.endPoint,
@@ -1928,7 +1966,7 @@ final class EditorCanvasNSView: NSView {
         let pt = docPoint(from: event)
         if let hit = hitTestLayer(at: pt) {
             if !viewModel.selectedLayerIDs.contains(hit.id) {
-                viewModel.selectedLayerIDs = [hit.id]
+                viewModel.selectedLayerIDs = viewModel.expandedSelectionIDs(for: hit.id)
                 needsDisplay = true
             }
         }
@@ -1968,6 +2006,16 @@ final class EditorCanvasNSView: NSView {
             menu.addItem(withTitle: "붙여넣기", action: #selector(paste(_:)), keyEquivalent: "v")
         }
         menu.addItem(withTitle: "복제", action: #selector(duplicateItem), keyEquivalent: "d")
+        if viewModel.canGroupSelection || viewModel.canUngroupSelection {
+            menu.addItem(.separator())
+            if viewModel.canGroupSelection {
+                menu.addItem(withTitle: "그룹", action: #selector(groupSelectedItems), keyEquivalent: "g")
+            }
+            if viewModel.canUngroupSelection {
+                let ungroupItem = menu.addItem(withTitle: "그룹 해제", action: #selector(ungroupSelectedItems), keyEquivalent: "g")
+                ungroupItem.keyEquivalentModifierMask = [.command, .shift]
+            }
+        }
         menu.addItem(.separator())
         menu.addItem(withTitle: "맨 앞으로 가져오기", action: #selector(bringToFront), keyEquivalent: "")
         menu.addItem(withTitle: "앞으로 가져오기", action: #selector(bringForward), keyEquivalent: "")
@@ -2107,6 +2155,8 @@ final class EditorCanvasNSView: NSView {
     @objc private func sendBackward() { viewModel.arrangeSelected(.sendBackward); needsDisplay = true }
     @objc private func sendToBack() { viewModel.arrangeSelected(.sendToBack); needsDisplay = true }
     @objc private func duplicateItem() { viewModel.duplicateSelectedLayers(); needsDisplay = true }
+    @objc private func groupSelectedItems() { viewModel.groupSelectedLayers(); needsDisplay = true }
+    @objc private func ungroupSelectedItems() { viewModel.ungroupSelectedLayers(); needsDisplay = true }
     @objc private func deleteItem() { viewModel.deleteSelectedLayers(); needsDisplay = true }
     @objc private func selectAllItems() { viewModel.selectAllLayers(); needsDisplay = true }
     @objc private func pasteAtContextMenuPoint() { viewModel.pasteAction(at: contextMenuDocPoint); needsDisplay = true }
@@ -2183,11 +2233,25 @@ final class EditorCanvasNSView: NSView {
                 viewModel.importImageLayer()
                 needsDisplay = true
                 return true
+            } else if key == "g" || keyCode == 5 {
+                if viewModel.canGroupSelection {
+                    viewModel.groupSelectedLayers()
+                    needsDisplay = true
+                    return true
+                }
             }
-        } else if flags == [.command, .shift] && (key == "z" || keyCode == 6) {
-            viewModel.redo()
-            needsDisplay = true
-            return true
+        } else if flags == [.command, .shift] {
+            if key == "z" || keyCode == 6 {
+                viewModel.redo()
+                needsDisplay = true
+                return true
+            } else if key == "g" || keyCode == 5 {
+                if viewModel.canUngroupSelection {
+                    viewModel.ungroupSelectedLayers()
+                    needsDisplay = true
+                    return true
+                }
+            }
         }
         return super.performKeyEquivalent(with: event)
     }

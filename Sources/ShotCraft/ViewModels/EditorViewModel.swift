@@ -540,8 +540,16 @@ final class EditorViewModel: ObservableObject {
         guard !selectedLayerIDs.isEmpty else { return }
         pushUndoSnapshot()
         var newIDs: Set<UUID> = []
+        var groupIDMap: [UUID: UUID] = [:]
         for layer in document.layers where selectedLayerIDs.contains(layer.id) {
+            let mappedGroupID: UUID? = layer.groupID.map { oldGID in
+                if let existing = groupIDMap[oldGID] { return existing }
+                let fresh = UUID()
+                groupIDMap[oldGID] = fresh
+                return fresh
+            }
             let copy = CanvasLayer(
+                groupID: mappedGroupID,
                 frame: layer.frame.offsetBy(dx: 20, dy: 20),
                 startPoint: layer.startPoint.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
                 endPoint: layer.endPoint.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
@@ -555,6 +563,58 @@ final class EditorViewModel: ObservableObject {
             newIDs.insert(copy.id)
         }
         selectedLayerIDs = newIDs
+    }
+
+    var canGroupSelection: Bool {
+        guard selectedLayerIDs.count >= 2 else { return false }
+        let selected = document.layers.filter { selectedLayerIDs.contains($0.id) }
+        guard selected.count >= 2 else { return false }
+        let uniqueGroupIDs = Set(selected.compactMap(\.groupID))
+        // Allow grouping unless every selected item already belongs to the exact same single group
+        if uniqueGroupIDs.count == 1 && selected.allSatisfy({ $0.groupID != nil }) {
+            return false
+        }
+        return true
+    }
+
+    var canUngroupSelection: Bool {
+        document.layers.contains { selectedLayerIDs.contains($0.id) && $0.groupID != nil }
+    }
+
+    func expandedSelectionIDs(for layerID: UUID) -> Set<UUID> {
+        guard let target = document.layers.first(where: { $0.id == layerID }),
+              let gid = target.groupID else {
+            return [layerID]
+        }
+        return Set(document.layers.filter { $0.groupID == gid }.map(\.id))
+    }
+
+    func groupSelectedLayers() {
+        guard canGroupSelection else { return }
+        pushUndoSnapshot()
+        let newGroupID = UUID()
+        var count = 0
+        for i in document.layers.indices where selectedLayerIDs.contains(document.layers[i].id) {
+            document.layers[i].groupID = newGroupID
+            count += 1
+        }
+        showStatus("\(count)개 개체를 그룹으로 묶었습니다.")
+    }
+
+    func ungroupSelectedLayers() {
+        let targetGroupIDs = Set(
+            document.layers
+                .filter { selectedLayerIDs.contains($0.id) }
+                .compactMap(\.groupID)
+        )
+        guard !targetGroupIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        for i in document.layers.indices {
+            if let gid = document.layers[i].groupID, targetGroupIDs.contains(gid) {
+                document.layers[i].groupID = nil
+            }
+        }
+        showStatus("그룹을 해제했습니다.")
     }
 
     func arrangeSelected(_ action: ArrangeAction) {
@@ -953,8 +1013,9 @@ final class EditorViewModel: ObservableObject {
         showStatus("선택 개체 \(count)개를 잘라냈습니다.")
     }
 
-    private func clonedLayer(_ layer: CanvasLayer, dx: CGFloat, dy: CGFloat) -> CanvasLayer {
+    private func clonedLayer(_ layer: CanvasLayer, dx: CGFloat, dy: CGFloat, groupID: UUID? = nil) -> CanvasLayer {
         CanvasLayer(
+            groupID: groupID,
             frame: layer.frame.offsetBy(dx: dx, dy: dy),
             startPoint: layer.startPoint.map { CGPoint(x: $0.x + dx, y: $0.y + dy) },
             endPoint: layer.endPoint.map { CGPoint(x: $0.x + dx, y: $0.y + dy) },
@@ -983,8 +1044,15 @@ final class EditorViewModel: ObservableObject {
 
             var newIDs: Set<UUID> = []
             var nextCopied: [CanvasLayer] = []
+            var groupIDMap: [UUID: UUID] = [:]
             for layer in copiedLayers {
-                let copy = clonedLayer(layer, dx: dx, dy: dy)
+                let mappedGroupID: UUID? = layer.groupID.map { oldGID in
+                    if let existing = groupIDMap[oldGID] { return existing }
+                    let fresh = UUID()
+                    groupIDMap[oldGID] = fresh
+                    return fresh
+                }
+                let copy = clonedLayer(layer, dx: dx, dy: dy, groupID: mappedGroupID)
                 document.layers.append(copy)
                 newIDs.insert(copy.id)
                 nextCopied.append(copy)
