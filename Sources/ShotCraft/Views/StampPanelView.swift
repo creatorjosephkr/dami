@@ -19,7 +19,7 @@ struct StampPanelView: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(.secondary)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 34))], spacing: 2) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
                 ForEach(StampKind.allCases) { kind in
                     let isSelected = viewModel.selectedTool == .stamp && viewModel.activeStampKind == kind
                     Button {

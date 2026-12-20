@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     var barWindow: NSWindow?
     var editorWindow: NSWindow?
     var settingsWindow: NSWindow?
+    var sponsorWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -138,6 +139,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func openAboutPanel() {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        let credits = NSAttributedString(
+            string: "Mac OS 화면을 예쁘게 캡처하고 예쁘게 꾸미기",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph
+            ]
+        )
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "담이 (Dami)",
+            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0",
+            .credits: credits
+        ])
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func openSponsorWindow() {
+        if let existing = sponsorWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let sponsorView = SponsorSheetView()
+        let hosting = NSHostingView(rootView: sponsorView)
+        let fit = hosting.fittingSize
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: NSSize(width: max(522, fit.width), height: max(420, fit.height))),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "담이 (Dami) 후원하기"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
+        window.contentView = hosting
+        window.center()
+
+        sponsorWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === editorWindow {
             return viewModel.confirmCloseEditor()
@@ -160,6 +208,9 @@ struct ShotCraftApp: App {
             }
             Button("창 캡처") {
                 appDelegate.viewModel.startWindowCapture(append: false)
+            }
+            Button("이미지 파일 불러오기...") {
+                appDelegate.viewModel.importImageLayer()
             }
             Divider()
             Button("클립보드 복사") {
@@ -185,6 +236,29 @@ struct ShotCraftApp: App {
             Button("앱 종료") {
                 if appDelegate.viewModel.confirmCloseEditor() {
                     NSApp.terminate(nil)
+                }
+            }
+        }
+        .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("담이 (Dami)에 관하여") {
+                    appDelegate.openAboutPanel()
+                }
+            }
+            CommandGroup(after: .appInfo) {
+                Divider()
+                Button("개발자 블로그") {
+                    if let url = URL(string: "https://blog.naver.com/josephk1010") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                Button("개발자 GitHub 저장소") {
+                    if let url = URL(string: "https://github.com/creatorjosephkr/dami") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                Button("개발자 후원") {
+                    appDelegate.openSponsorWindow()
                 }
             }
         }

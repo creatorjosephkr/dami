@@ -136,7 +136,7 @@ final class EditorCanvasNSView: NSView {
         self.viewModel = viewModel
         super.init(frame: NSRect(origin: .zero, size: viewModel.document.canvasSize))
         wantsLayer = true
-        registerForDraggedTypes([.string, .damiCustomIconID])
+        registerForDraggedTypes([.string, .damiCustomIconID, .fileURL])
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -153,17 +153,27 @@ final class EditorCanvasNSView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if extractCustomIconID(from: sender.draggingPasteboard) != nil {
+        if extractCustomIconID(from: sender.draggingPasteboard) != nil ||
+           extractImageFileURL(from: sender.draggingPasteboard) != nil {
             return .copy
         }
         return []
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if extractCustomIconID(from: sender.draggingPasteboard) != nil {
+        if extractCustomIconID(from: sender.draggingPasteboard) != nil ||
+           extractImageFileURL(from: sender.draggingPasteboard) != nil {
             return .copy
         }
         return []
+    }
+
+    private func extractImageFileURL(from pb: NSPasteboard) -> URL? {
+        guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] else {
+            return nil
+        }
+        let exts: Set<String> = ["png", "jpg", "jpeg", "tiff", "tif", "gif", "heic", "webp", "svg"]
+        return urls.first { exts.contains($0.pathExtension.lowercased()) }
     }
 
     private func extractCustomIconID(from pb: NSPasteboard) -> UUID? {
@@ -179,6 +189,11 @@ final class EditorCanvasNSView: NSView {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let fileURL = extractImageFileURL(from: sender.draggingPasteboard) {
+            viewModel.importImage(from: fileURL)
+            needsDisplay = true
+            return true
+        }
         guard let iconID = extractCustomIconID(from: sender.draggingPasteboard) else {
             return false
         }
@@ -1637,6 +1652,10 @@ final class EditorCanvasNSView: NSView {
                 return true
             case "z":
                 viewModel.undo()
+                needsDisplay = true
+                return true
+            case "o":
+                viewModel.importImageLayer()
                 needsDisplay = true
                 return true
             default:

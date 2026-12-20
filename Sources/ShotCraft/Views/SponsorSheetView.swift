@@ -112,6 +112,9 @@ struct SponsorSheetView: View {
                 Spacer()
                 Button("닫기") {
                     dismiss()
+                    if let win = NSApp.windows.first(where: { $0.title == "담이 (Dami) 후원하기" }) {
+                        win.close()
+                    }
                 }
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(.borderedProminent)

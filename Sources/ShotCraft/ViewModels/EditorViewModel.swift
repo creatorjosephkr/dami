@@ -305,27 +305,54 @@ final class EditorViewModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.title = "이미지 불러오기"
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.png, .jpeg, .tiff, .gif, .heic, .svg]
-        guard panel.runModal() == .OK, let url = panel.url,
-              let image = NSImage(contentsOf: url) else { return }
+        var types: [UTType] = [.png, .jpeg, .tiff, .gif, .heic, .webP, .svg]
+        if let svg = UTType(filenameExtension: "svg"), !types.contains(svg) {
+            types.append(svg)
+        }
+        panel.allowedContentTypes = types
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        importImage(from: url)
+    }
+
+    func importImage(from url: URL) {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        guard let image = NSImage(contentsOf: url) else {
+            showStatus("이미지를 불러올 수 없습니다.")
+            return
+        }
 
         pushUndoSnapshot()
-        let baseW = document.contentSize.width > 0 ? document.contentSize.width : 800
-        let targetW = min(image.size.width, baseW * 0.6)
-        let ratio = image.size.height / max(1, image.size.width)
-        let size = CGSize(width: max(40, targetW), height: max(40, targetW * ratio))
-        let origin = CGPoint(
-            x: document.canvasSize.width / 2 - size.width / 2,
-            y: document.canvasSize.height / 2 - size.height / 2
-        )
-        let layer = CanvasLayer(
-            frame: CGRect(origin: origin, size: size),
-            content: .image(image, border: .none, shadow: .none)
-        )
-        document.layers.append(layer)
-        selectedLayerIDs = [layer.id]
-        selectedTool = .select
-        showStatus("이미지를 캔버스에 추가했습니다.")
+        if document.baseImage == nil {
+            var newDoc = CanvasDocument(contentSize: image.size, baseImage: image)
+            newDoc.baseShadow = settings.model.defaultWindowShadow
+            newDoc.baseBorder = settings.model.defaultRegionBorder
+            newDoc.showWatermark = false
+            document = newDoc
+            selectedLayerIDs.removeAll()
+            zoom = 1.0
+            centerCanvasTrigger += 1
+            showStatus("이미지 파일을 열었습니다.")
+        } else {
+            let baseW = document.contentSize.width > 0 ? document.contentSize.width : 800
+            let targetW = min(image.size.width, baseW * 0.65)
+            let ratio = image.size.height / max(1, image.size.width)
+            let size = CGSize(width: max(40, targetW), height: max(40, targetW * ratio))
+            let origin = CGPoint(
+                x: document.canvasSize.width / 2 - size.width / 2,
+                y: document.canvasSize.height / 2 - size.height / 2
+            )
+            let layer = CanvasLayer(
+                frame: CGRect(origin: origin, size: size),
+                content: .image(image, border: .none, shadow: .none)
+            )
+            document.layers.append(layer)
+            selectedLayerIDs = [layer.id]
+            selectedTool = .select
+            showStatus("이미지를 캔버스에 추가했습니다.")
+        }
+        onRequestShowEditor?()
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     // MARK: - Layer Editing

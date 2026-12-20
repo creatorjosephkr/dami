@@ -32,6 +32,11 @@ struct QuickCaptureBarView: View {
                 viewModel.startWindowCapture(append: false)
             }
 
+            barButton(title: "이미지 열기", systemImage: "photo") {
+                onOpenEditorBind()
+                viewModel.importImageLayer()
+            }
+
             Divider()
                 .frame(height: 24)
                 .padding(.horizontal, 2)

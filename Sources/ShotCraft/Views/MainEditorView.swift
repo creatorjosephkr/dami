@@ -265,18 +265,29 @@ struct MainEditorView: View {
             // Zoom
             HStack(spacing: 4) {
                 Button("-") { viewModel.zoom = max(0.2, viewModel.zoom - 0.15) }
-                    .buttonStyle(.borderless)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 24, height: 32)
+                    .background(theme.buttonBackground)
+                    .cornerRadius(6)
+                    .buttonStyle(.plain)
                     .help("축소 (-)")
                 Text("\(Int(viewModel.zoom * 100))%")
-                    .font(.caption.monospacedDigit())
-                    .frame(width: 40)
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .frame(width: 44)
                 Button("+") { viewModel.zoom = min(4.0, viewModel.zoom + 0.15) }
-                    .buttonStyle(.borderless)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 24, height: 32)
+                    .background(theme.buttonBackground)
+                    .cornerRadius(6)
+                    .buttonStyle(.plain)
                     .help("확대 (=)")
                 Button("100%") { viewModel.zoom = 1.0 }
-                    .font(.caption2)
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 8)
+                    .frame(height: 32)
+                    .background(theme.buttonBackground)
+                    .cornerRadius(6)
+                    .buttonStyle(.plain)
                     .help("100% 보기")
                 Button("캔버스에 맞추기") {
                     let docSize = viewModel.document.canvasSize
@@ -291,9 +302,12 @@ struct MainEditorView: View {
                     viewModel.zoom = max(0.2, min(4.0, min(fitW, fitH)))
                     viewModel.centerCanvasTrigger += 1
                 }
-                .font(.caption2)
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 8)
+                .frame(height: 32)
+                .background(theme.buttonBackground)
+                .cornerRadius(6)
+                .buttonStyle(.plain)
                 .help("현재 캔버스 영역에 맞춰 배율 조정")
             }
 

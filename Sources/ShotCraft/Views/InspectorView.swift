@@ -433,7 +433,6 @@ struct InspectorView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("캔버스 배경")
-                    .font(.caption.weight(.medium))
                 Picker("캔버스 배경", selection: $settings.model.canvasBackground) {
                     ForEach(CanvasBackgroundMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
@@ -517,7 +516,6 @@ struct InspectorView: View {
                     }
                     .padding(.top, 6)
                 }
-                .font(.caption.weight(.medium))
             }
             Divider()
             Text("PNG 저장 시 투명도가 그대로 유지됩니다.")
@@ -534,7 +532,7 @@ struct InspectorView: View {
 
     private func colorRow(_ title: String, color: CodableColor, onChange: @escaping (CodableColor) -> Void) -> some View {
         HStack {
-            Text(title).font(.caption)
+            Text(title)
             Spacer()
             ColorPicker("", selection: Binding(
                 get: { color.swiftUIColor },
@@ -550,7 +548,6 @@ struct InspectorView: View {
                 get: { shadow.isEnabled },
                 set: { v in var s = shadow; s.isEnabled = v; onChange(s) }
             ))
-            .font(.caption.weight(.medium))
 
             if shadow.isEnabled {
                 Picker("형식", selection: Binding(
@@ -584,7 +581,6 @@ struct InspectorView: View {
                 get: { border.isEnabled },
                 set: { v in var b = border; b.isEnabled = v; onChange(b) }
             ))
-            .font(.caption.weight(.medium))
             if border.isEnabled {
                 sliderRow("모서리 라운드", value: border.cornerRadius, range: 0...60) { v in var b = border; b.cornerRadius = v; onChange(b) }
                 sliderRow("테두리 두께", value: border.width, range: 0...20) { v in var b = border; b.width = v; onChange(b) }
@@ -863,9 +859,8 @@ private struct CompactSliderRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(title)
-                .font(.caption)
                 .lineLimit(1)
-                .frame(width: 72, alignment: .leading)
+                .frame(width: 84, alignment: .leading)
 
             // Slim custom drag bar
             GeometryReader { geo in
