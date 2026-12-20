@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+private final class FloatingBarPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
     let viewModel = EditorViewModel()
@@ -47,19 +51,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         let barSize = NSSize(width: max(320, fit.width), height: max(48, fit.height))
         hosting.setFrameSize(barSize)
 
-        let window = NSPanel(
+        let window = FloatingBarPanel(
             contentRect: NSRect(origin: .zero, size: barSize),
-            styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+            styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
             defer: false
         )
         window.title = "빠른 캡처 바"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
         window.hidesOnDeactivate = false
-        window.standardWindowButton(.closeButton)?.isHidden = true
-        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        window.standardWindowButton(.zoomButton)?.isHidden = true
         window.isMovableByWindowBackground = true
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
