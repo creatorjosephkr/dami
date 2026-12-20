@@ -340,7 +340,35 @@ struct MainEditorView: View {
 
             Divider().frame(height: 18)
 
-            // Copy & Save & Close
+            // Copy & Project & Save & Close
+            Menu {
+                Button(viewModel.currentProjectURL != nil ? "현재 프로젝트에 저장 (⌥⌘S)" : "프로젝트 저장 (⌥⌘S)") {
+                    viewModel.saveProject()
+                }
+                .disabled(!viewModel.hasContent)
+
+                Button("다른 이름으로 프로젝트 저장... (⇧⌥⌘S)") {
+                    viewModel.saveProjectAs()
+                }
+                .disabled(!viewModel.hasContent)
+
+                Divider()
+
+                Button("프로젝트 열기... (⌘O)") {
+                    viewModel.openProject()
+                }
+            } label: {
+                Label("프로젝트", systemImage: "folder")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(theme.buttonBackground)
+                    .cornerRadius(6)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("작업 프로젝트 저장 / 불러오기 (.dami)")
+
             Button {
                 viewModel.copyToClipboard()
             } label: {
@@ -357,7 +385,7 @@ struct MainEditorView: View {
             Button {
                 viewModel.saveAs()
             } label: {
-                Label("저장", systemImage: "square.and.arrow.down")
+                Label("이미지 저장", systemImage: "square.and.arrow.down")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 12)
@@ -442,6 +470,17 @@ struct MainEditorView: View {
                     viewModel.importImageLayer()
                 } label: {
                     Text("이미지 열기")
+                        .font(.title3.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+
+                Button {
+                    viewModel.openProject()
+                } label: {
+                    Text("프로젝트 열기")
                         .font(.title3.weight(.medium))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)

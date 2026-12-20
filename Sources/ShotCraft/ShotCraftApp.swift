@@ -19,8 +19,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         viewModel.onRequestShowEditor = { [weak self] in
             self?.openEditorWindow()
         }
+        viewModel.onProjectURLChanged = { [weak self] url in
+            self?.updateEditorWindowTitle(for: url)
+        }
         showCaptureBar()
         UpdateChecker.shared.checkForUpdates(silent: true)
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if url.pathExtension.lowercased() == ProjectService.fileExtension {
+                viewModel.openProject(from: url)
+                return
+            }
+        }
+    }
+
+    private func updateEditorWindowTitle(for url: URL?) {
+        guard let window = editorWindow else { return }
+        if let url {
+            window.title = "\(url.lastPathComponent) — 담이 (Dami) - Mac OS Screen Shot"
+        } else {
+            window.title = "담이 (Dami) - Mac OS Screen Shot"
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -83,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
     func openEditorWindow() {
         if let existing = editorWindow {
+            viewModel.isEditorWindowVisible = true
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -93,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         let hosting = NSHostingView(rootView: editorView)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1340, height: 780),
+            contentRect: NSRect(x: 0, y: 0, width: 1384, height: 736),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -109,6 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         window.center()
 
         editorWindow = window
+        viewModel.isEditorWindowVisible = true
+        updateEditorWindowTitle(for: viewModel.currentProjectURL)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -189,9 +213,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === editorWindow {
-            return viewModel.confirmCloseEditor()
+            let shouldClose = viewModel.confirmCloseEditor()
+            if shouldClose {
+                viewModel.isEditorWindowVisible = false
+            }
+            return shouldClose
         }
         return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === editorWindow {
+            viewModel.isEditorWindowVisible = false
+        }
     }
 }
 
@@ -212,6 +246,13 @@ struct ShotCraftApp: App {
             }
             Button("이미지 파일 불러오기...") {
                 appDelegate.viewModel.importImageLayer()
+            }
+            Divider()
+            Button("프로젝트 열기...") {
+                appDelegate.viewModel.openProject()
+            }
+            Button(appDelegate.viewModel.currentProjectURL != nil ? "현재 프로젝트에 저장" : "프로젝트 저장...") {
+                appDelegate.viewModel.saveProject()
             }
             Divider()
             Button("클립보드 복사") {
@@ -261,6 +302,22 @@ struct ShotCraftApp: App {
                 Button("개발자 후원") {
                     appDelegate.openSponsorWindow()
                 }
+            }
+            CommandGroup(after: .newItem) {
+                Button("프로젝트 열기...") {
+                    appDelegate.viewModel.openProject()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Button("프로젝트 저장") {
+                    appDelegate.viewModel.saveProject()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+
+                Button("다른 이름으로 프로젝트 저장...") {
+                    appDelegate.viewModel.saveProjectAs()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option, .shift])
             }
             CommandGroup(replacing: .pasteboard) {
                 Button("잘라내기") {

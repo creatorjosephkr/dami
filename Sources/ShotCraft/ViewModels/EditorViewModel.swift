@@ -39,12 +39,16 @@ enum CaptureDelayOption: Int, Codable, CaseIterable, Identifiable {
 @MainActor
 final class EditorViewModel: ObservableObject {
     @Published var document: CanvasDocument = .empty()
+    @Published var isEditorWindowVisible: Bool = false
     @Published var selectedTool: ToolKind = .select
     @Published var curvedArrowEditMode: CurvedArrowEditMode = .move
     @Published var selectedLayerIDs: Set<UUID> = []
     @Published var zoom: CGFloat = 1.0
     @Published var centerCanvasTrigger: Int = 0
     @Published var statusMessage: String = ""
+    @Published var currentProjectURL: URL? {
+        didSet { onProjectURLChanged?(currentProjectURL) }
+    }
 
     // Active tool defaults
     @Published var activeStampKind: StampKind = .circleNumber
@@ -114,13 +118,16 @@ final class EditorViewModel: ObservableObject {
     let settings = AppSettings.shared
     let iconStore = CustomIconStore.shared
     var onRequestShowEditor: (() -> Void)?
+    var onProjectURLChanged: ((URL?) -> Void)?
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var hasContent: Bool { document.baseImage != nil || !document.layers.isEmpty }
+    var isAppendCaptureMode: Bool { isEditorWindowVisible && document.baseImage != nil }
 
     func resetDocument() {
         document = .empty()
+        currentProjectURL = nil
         selectedLayerIDs.removeAll()
         croppingLayerID = nil
         resetCropInsets()
@@ -142,8 +149,13 @@ final class EditorViewModel: ObservableObject {
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "캡처 내용을 저장하시겠습니까?"
-        alert.informativeText = "창을 닫으면 현재 캡처와 편집 내용이 지워집니다."
+        if let projectURL = currentProjectURL {
+            alert.messageText = "프로젝트 변경 사항을 저장하시겠습니까?"
+            alert.informativeText = "현재 프로젝트(\(projectURL.lastPathComponent))에 저장 후 창을 닫습니다."
+        } else {
+            alert.messageText = "캡처 내용을 저장하시겠습니까?"
+            alert.informativeText = "창을 닫으면 현재 캡처와 편집 내용이 지워집니다."
+        }
         alert.addButton(withTitle: "저장 후 닫기")
         alert.addButton(withTitle: "저장 안 하고 닫기")
         alert.addButton(withTitle: "취소")
@@ -151,8 +163,12 @@ final class EditorViewModel: ObservableObject {
         let response = alert.runModal()
         switch response {
         case .alertFirstButtonReturn:
-            guard ExportService.saveWithPanel(document: document, settings: settings) else {
-                return false
+            if currentProjectURL != nil {
+                guard saveProject() else { return false }
+            } else {
+                guard ExportService.saveWithPanel(document: document, settings: settings) else {
+                    return false
+                }
             }
             resetDocument()
             return true
@@ -165,8 +181,15 @@ final class EditorViewModel: ObservableObject {
     }
 
     var primarySelectedLayer: CanvasLayer? {
-        guard let first = selectedLayerIDs.first else { return nil }
-        return document.layers.first { $0.id == first }
+        guard !selectedLayerIDs.isEmpty else { return nil }
+        return document.layers.first { selectedLayerIDs.contains($0.id) }
+    }
+
+    var selectedStampCount: Int {
+        document.layers.reduce(0) { count, layer in
+            guard selectedLayerIDs.contains(layer.id), case .stamp = layer.content else { return count }
+            return count + 1
+        }
     }
 
     func pushUndoSnapshot() {
@@ -445,6 +468,7 @@ final class EditorViewModel: ObservableObject {
             newDoc.baseBorder = (isRegion || isWindow) ? settings.model.defaultRegionBorder : .none
             newDoc.showWatermark = false
             document = newDoc
+            currentProjectURL = nil
             selectedLayerIDs.removeAll()
             nextStampNumber = 1
             zoom = 1.0
@@ -490,6 +514,7 @@ final class EditorViewModel: ObservableObject {
             newDoc.baseBorder = settings.model.defaultRegionBorder
             newDoc.showWatermark = false
             document = newDoc
+            currentProjectURL = nil
             selectedLayerIDs.removeAll()
             zoom = 1.0
             centerCanvasTrigger += 1
@@ -527,6 +552,35 @@ final class EditorViewModel: ObservableObject {
     func updateLayer(id: UUID, _ mutate: (inout CanvasLayer) -> Void) {
         guard let idx = document.layers.firstIndex(where: { $0.id == id }) else { return }
         mutate(&document.layers[idx])
+    }
+
+    func updateSelectedLayers(_ mutate: (inout CanvasLayer) -> Void) {
+        guard !selectedLayerIDs.isEmpty else { return }
+        var updated = document.layers
+        var didChange = false
+        for idx in updated.indices where selectedLayerIDs.contains(updated[idx].id) {
+            mutate(&updated[idx])
+            didChange = true
+        }
+        if didChange {
+            document.layers = updated
+        }
+    }
+
+    func updateSelectedStamps(_ mutate: (inout CanvasLayer, inout StampProperties) -> Void) {
+        guard !selectedLayerIDs.isEmpty else { return }
+        var updated = document.layers
+        var didChange = false
+        for idx in updated.indices where selectedLayerIDs.contains(updated[idx].id) {
+            if case .stamp(var props) = updated[idx].content {
+                mutate(&updated[idx], &props)
+                updated[idx].content = .stamp(props)
+                didChange = true
+            }
+        }
+        if didChange {
+            document.layers = updated
+        }
     }
 
     func deleteSelectedLayers() {
@@ -1107,6 +1161,91 @@ final class EditorViewModel: ObservableObject {
 
     func saveAs(format: ExportImageFormat? = nil) {
         ExportService.saveWithPanel(document: document, settings: settings, preferredFormat: format)
+    }
+
+    // MARK: - Project Save / Load (.dami)
+
+    @discardableResult
+    func saveProject() -> Bool {
+        guard hasContent else {
+            showStatus("저장할 작업 내용이 없습니다.")
+            return false
+        }
+        if let existingURL = currentProjectURL {
+            return writeProject(to: existingURL)
+        }
+        return saveProjectAs()
+    }
+
+    @discardableResult
+    func saveProjectAs() -> Bool {
+        guard hasContent else {
+            showStatus("저장할 작업 내용이 없습니다.")
+            return false
+        }
+        guard let targetURL = ProjectService.presentSavePanel(
+            settings: settings,
+            suggestedURL: currentProjectURL
+        ) else {
+            return false
+        }
+        return writeProject(to: targetURL)
+    }
+
+    private func writeProject(to url: URL) -> Bool {
+        do {
+            try ProjectService.saveProject(
+                document: document,
+                nextStampNumber: nextStampNumber,
+                to: url
+            )
+            currentProjectURL = url
+            showStatus("프로젝트 저장됨: \(url.lastPathComponent)")
+            return true
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "프로젝트 저장 실패"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "확인")
+            alert.runModal()
+            return false
+        }
+    }
+
+    func openProject() {
+        guard let url = ProjectService.presentOpenPanel() else { return }
+        openProject(from: url)
+    }
+
+    func openProject(from url: URL) {
+        do {
+            let loaded = try ProjectService.loadProject(from: url)
+            document = loaded.document
+            nextStampNumber = loaded.nextStampNumber
+            currentProjectURL = url
+            selectedLayerIDs.removeAll()
+            croppingLayerID = nil
+            resetCropInsets()
+            selectedTool = .select
+            curvedArrowEditMode = .move
+            zoom = 1.0
+            undoStack.removeAll()
+            redoStack.removeAll()
+            copiedLayers.removeAll()
+            copiedLayersPasteboardChangeCount = nil
+            centerCanvasTrigger += 1
+            onRequestShowEditor?()
+            NSApp.activate(ignoringOtherApps: true)
+            showStatus("프로젝트를 불러왔습니다: \(url.lastPathComponent)")
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "프로젝트 불러오기 실패"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "확인")
+            alert.runModal()
+        }
     }
 
     func showStatus(_ message: String) {

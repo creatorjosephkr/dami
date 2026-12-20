@@ -233,9 +233,36 @@ enum CanvasRenderer {
         cg.restoreGState()
     }
 
+    private static func drawExteriorOnlyShadow(
+        for path: CGPath,
+        bounds: CGRect,
+        shadow: ShadowStyle,
+        cg: CGContext
+    ) {
+        let pad = CGFloat(shadow.radius * 3 + abs(shadow.distance)) + 64
+        let clipRect = bounds.insetBy(dx: -pad, dy: -pad)
+
+        cg.saveGState()
+        cg.addRect(clipRect)
+        cg.addPath(path)
+        cg.clip(using: .evenOdd)
+
+        let sc = shadow.color.nsColor.withAlphaComponent(CGFloat(shadow.opacity)).cgColor
+        cg.setShadow(
+            offset: CGSize(width: shadow.offsetX, height: shadow.offsetY),
+            blur: CGFloat(shadow.radius),
+            color: sc
+        )
+        cg.addPath(path)
+        cg.setFillColor(NSColor.black.cgColor)
+        cg.fillPath()
+        cg.restoreGState()
+    }
+
     private static func drawShape(_ props: ShapeProperties, layer: CanvasLayer, cg: CGContext) {
         cg.saveGState()
-        if props.shadow.isEnabled {
+        let useExteriorOnlyShadow = (props.kind == .rectangle || props.kind == .ellipse) && props.fillEnabled && props.shadow.isEnabled
+        if props.shadow.isEnabled && !useExteriorOnlyShadow {
             let sc = props.shadow.color.nsColor.withAlphaComponent(CGFloat(props.shadow.opacity)).cgColor
             cg.setShadow(
                 offset: CGSize(width: props.shadow.offsetX, height: props.shadow.offsetY),
@@ -265,15 +292,31 @@ enum CanvasRenderer {
 
         switch props.kind {
         case .rectangle:
+            let maxR = min(layer.frame.width, layer.frame.height) / 2
+            let cornerR = min(CGFloat(props.cornerRadius), maxR)
             let path = CGPath(
                 roundedRect: layer.frame,
-                cornerWidth: CGFloat(props.cornerRadius),
-                cornerHeight: CGFloat(props.cornerRadius),
+                cornerWidth: cornerR,
+                cornerHeight: cornerR,
                 transform: nil
             )
-            if props.fillEnabled {
+            if useExteriorOnlyShadow {
+                let halfStroke = (!props.isDashed && props.strokeWidth > 0) ? CGFloat(props.strokeWidth) / 2.0 : 0
+                let outerRect = layer.frame.insetBy(dx: -halfStroke, dy: -halfStroke)
+                let outerR = min(min(outerRect.width, outerRect.height) / 2, cornerR + halfStroke)
+                let outerPath = CGPath(
+                    roundedRect: outerRect,
+                    cornerWidth: outerR,
+                    cornerHeight: outerR,
+                    transform: nil
+                )
+                drawExteriorOnlyShadow(for: outerPath, bounds: outerRect, shadow: props.shadow, cg: cg)
+            }
+            let fillAlpha = CGFloat(props.fillColor.alpha * props.fillOpacity)
+            if props.fillEnabled && fillAlpha > 0 {
+                let effectiveFillCG = props.fillColor.nsColor.withAlphaComponent(fillAlpha).cgColor
                 cg.addPath(path)
-                cg.setFillColor(props.fillColor.cgColor)
+                cg.setFillColor(effectiveFillCG)
                 cg.fillPath()
             }
             if props.strokeWidth > 0 {
@@ -284,8 +327,16 @@ enum CanvasRenderer {
             }
 
         case .ellipse:
-            if props.fillEnabled {
-                cg.setFillColor(props.fillColor.cgColor)
+            if useExteriorOnlyShadow {
+                let halfStroke = (!props.isDashed && props.strokeWidth > 0) ? CGFloat(props.strokeWidth) / 2.0 : 0
+                let outerRect = layer.frame.insetBy(dx: -halfStroke, dy: -halfStroke)
+                let outerPath = CGPath(ellipseIn: outerRect, transform: nil)
+                drawExteriorOnlyShadow(for: outerPath, bounds: outerRect, shadow: props.shadow, cg: cg)
+            }
+            let fillAlpha = CGFloat(props.fillColor.alpha * props.fillOpacity)
+            if props.fillEnabled && fillAlpha > 0 {
+                let effectiveFillCG = props.fillColor.nsColor.withAlphaComponent(fillAlpha).cgColor
+                cg.setFillColor(effectiveFillCG)
                 cg.fillEllipse(in: layer.frame)
             }
             if props.strokeWidth > 0 {

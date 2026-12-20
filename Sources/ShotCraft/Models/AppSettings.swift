@@ -23,6 +23,7 @@ final class AppSettings: ObservableObject {
         var canvasBackground: CanvasBackgroundMode = .white
         var appTheme: AppThemeMode = .dami
         var watermark: WatermarkConfig = .default
+        var defaultStampSize: Double = 44
 
         init() {}
 
@@ -42,6 +43,7 @@ final class AppSettings: ObservableObject {
             canvasBackground = try c.decodeIfPresent(CanvasBackgroundMode.self, forKey: .canvasBackground) ?? .white
             appTheme = try c.decodeIfPresent(AppThemeMode.self, forKey: .appTheme) ?? .dami
             watermark = try c.decodeIfPresent(WatermarkConfig.self, forKey: .watermark) ?? .default
+            defaultStampSize = try c.decodeIfPresent(Double.self, forKey: .defaultStampSize) ?? 44
         }
     }
 
@@ -50,10 +52,21 @@ final class AppSettings: ObservableObject {
     }
 
     private init() {
+        let migrationKey = "ShotCraft.Migration.RegionBorderCornerRadius31"
         if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode(DataModel.self, from: data) {
-            self.model = decoded
+           var decoded = try? JSONDecoder().decode(DataModel.self, from: data) {
+            if !defaults.bool(forKey: migrationKey) {
+                if decoded.defaultRegionBorder.cornerRadius == 18 {
+                    decoded.defaultRegionBorder.cornerRadius = 31
+                }
+                defaults.set(true, forKey: migrationKey)
+                self.model = decoded
+                save()
+            } else {
+                self.model = decoded
+            }
         } else {
+            defaults.set(true, forKey: migrationKey)
             self.model = DataModel()
         }
     }

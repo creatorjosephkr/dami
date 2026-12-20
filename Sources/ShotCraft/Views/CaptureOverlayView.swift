@@ -48,6 +48,76 @@ final class CaptureOverlayCoordinator {
         return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
     }()
 
+    static let regionCaptureCursor: NSCursor = {
+        let size = NSSize(width: 36, height: 36)
+        let hotSpot = NSPoint(x: 10, y: 10)
+        let image = NSImage(size: size, flipped: true) { _ in
+            let cx = hotSpot.x
+            let cy = hotSpot.y
+
+            // Crosshair arms around the exact capture hotspot
+            let armPath = NSBezierPath()
+            armPath.lineCapStyle = .round
+            let innerGap: CGFloat = 3.0
+            let outerLen: CGFloat = 9.0
+            armPath.move(to: NSPoint(x: cx - outerLen, y: cy))
+            armPath.line(to: NSPoint(x: cx - innerGap, y: cy))
+            armPath.move(to: NSPoint(x: cx + innerGap, y: cy))
+            armPath.line(to: NSPoint(x: cx + outerLen, y: cy))
+            armPath.move(to: NSPoint(x: cx, y: cy - outerLen))
+            armPath.line(to: NSPoint(x: cx, y: cy - innerGap))
+            armPath.move(to: NSPoint(x: cx, y: cy + innerGap))
+            armPath.line(to: NSPoint(x: cx, y: cy + outerLen))
+
+            NSColor.white.withAlphaComponent(0.95).setStroke()
+            armPath.lineWidth = 3.0
+            armPath.stroke()
+
+            NSColor.black.setStroke()
+            armPath.lineWidth = 1.2
+            armPath.stroke()
+
+            // Center reference point dot at exact hotspot
+            let outerDot = NSRect(x: cx - 2.2, y: cy - 2.2, width: 4.4, height: 4.4)
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: outerDot).fill()
+
+            let innerDot = NSRect(x: cx - 1.3, y: cy - 1.3, width: 2.6, height: 2.6)
+            NSColor.systemRed.setFill()
+            NSBezierPath(ovalIn: innerDot).fill()
+
+            // Camera icon badge at bottom-right of the reference point
+            let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+            if let sym = NSImage(systemSymbolName: "camera.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(config) {
+                let drawRect = NSRect(
+                    x: size.width - sym.size.width - 2.5,
+                    y: size.height - sym.size.height - 2.5,
+                    width: sym.size.width,
+                    height: sym.size.height
+                )
+                let whiteSym = NSImage(size: sym.size, flipped: false) { r in
+                    sym.draw(in: r)
+                    NSColor.white.set()
+                    r.fill(using: .sourceAtop)
+                    return true
+                }
+                for (dx, dy) in [(-1.1, 0.0), (1.1, 0.0), (0.0, -1.1), (0.0, 1.1)] {
+                    whiteSym.draw(in: drawRect.offsetBy(dx: dx, dy: dy))
+                }
+                let blackSym = NSImage(size: sym.size, flipped: false) { r in
+                    sym.draw(in: r)
+                    NSColor.black.set()
+                    r.fill(using: .sourceAtop)
+                    return true
+                }
+                blackSym.draw(in: drawRect)
+            }
+            return true
+        }
+        return NSCursor(image: image, hotSpot: hotSpot)
+    }()
+
     func beginRegionCapture(
         delaySeconds: Int = 0,
         frozenImages: [CGDirectDisplayID: NSImage] = [:],
@@ -71,7 +141,7 @@ final class CaptureOverlayCoordinator {
             windows.append(overlay)
         }
         if !hasPushedCursor {
-            Self.cameraCursor.push()
+            Self.regionCaptureCursor.push()
             hasPushedCursor = true
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -210,7 +280,7 @@ private final class RegionSelectionView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: CaptureOverlayCoordinator.cameraCursor)
+        addCursorRect(bounds, cursor: CaptureOverlayCoordinator.regionCaptureCursor)
     }
 
     override func updateTrackingAreas() {
@@ -220,11 +290,11 @@ private final class RegionSelectionView: NSView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        CaptureOverlayCoordinator.cameraCursor.set()
+        CaptureOverlayCoordinator.regionCaptureCursor.set()
     }
 
     override func mouseMoved(with event: NSEvent) {
-        CaptureOverlayCoordinator.cameraCursor.set()
+        CaptureOverlayCoordinator.regionCaptureCursor.set()
     }
 
     override func draw(_ dirtyRect: NSRect) {

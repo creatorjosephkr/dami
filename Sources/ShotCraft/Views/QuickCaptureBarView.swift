@@ -8,6 +8,8 @@ struct QuickCaptureBarView: View {
 
     private var theme: AppThemePalette { .current(settings.model.appTheme) }
 
+    private var isAppendMode: Bool { viewModel.isAppendCaptureMode }
+
     var body: some View {
         HStack(spacing: 6) {
             // Subtle drag grip handle
@@ -15,40 +17,88 @@ struct QuickCaptureBarView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(theme.secondaryText.opacity(0.8))
                 .frame(width: 14, height: 34)
-                .help("드래그하여 이동")
+                .floatingBarTooltip("드래그하여 플로팅 바 이동", id: "drag")
 
             timerControl
+                .floatingBarTooltip(
+                    viewModel.countdownRemaining != nil
+                        ? "클릭하여 타이머 캡처 취소"
+                        : "캡처 지연 타이머 설정 (없음 / 3초 / 5초)",
+                    id: "timer"
+                )
 
-            barButton(title: "전체 화면", systemImage: "display") {
+            barButton(
+                title: "전체 화면",
+                systemImage: "display",
+                tooltip: isAppendMode ? "현재 화면에 전체 화면 캡처 추가" : "전체 화면 캡처",
+                tooltipID: "fullscreen"
+            ) {
+                FloatingBarTooltipController.shared.hideAll()
                 onOpenEditorBind()
-                viewModel.startFullScreenCaptureFlow(append: false)
+                viewModel.startFullScreenCaptureFlow(append: isAppendMode)
             }
 
-            barButton(title: "영역", systemImage: "viewfinder") {
+            barButton(
+                title: "영역",
+                systemImage: "viewfinder",
+                tooltip: isAppendMode ? "현재 화면에 영역 캡처 추가" : "선택한 영역을 캡처",
+                tooltipID: "region"
+            ) {
+                FloatingBarTooltipController.shared.hideAll()
                 onOpenEditorBind()
-                viewModel.startRegionCapture(append: false)
+                viewModel.startRegionCapture(append: isAppendMode)
             }
 
-            barButton(title: "창", systemImage: "macwindow") {
+            barButton(
+                title: "창",
+                systemImage: "macwindow",
+                tooltip: isAppendMode ? "현재 화면에 창 캡처 추가" : "선택한 창을 캡처",
+                tooltipID: "window"
+            ) {
+                FloatingBarTooltipController.shared.hideAll()
                 onOpenEditorBind()
-                viewModel.startWindowCapture(append: false)
+                viewModel.startWindowCapture(append: isAppendMode)
             }
 
-            barButton(title: "이미지 열기", systemImage: "photo") {
+            barButton(
+                title: "이미지 열기",
+                systemImage: "photo",
+                tooltip: isAppendMode ? "현재 화면에 이미지 추가" : "이미지 파일 열기",
+                tooltipID: "importImage"
+            ) {
+                FloatingBarTooltipController.shared.hideAll()
                 onOpenEditorBind()
                 viewModel.importImageLayer()
+            }
+
+            barButton(
+                title: "프로젝트 열기",
+                systemImage: "folder",
+                tooltip: "저장된 프로젝트(.dami) 열기",
+                tooltipID: "openProject"
+            ) {
+                FloatingBarTooltipController.shared.hideAll()
+                onOpenEditorBind()
+                viewModel.openProject()
             }
 
             Divider()
                 .frame(height: 24)
                 .padding(.horizontal, 2)
 
-            barButton(title: "에디터 열기", systemImage: "square.and.pencil") {
+            barButton(
+                title: "에디터 열기",
+                systemImage: "square.and.pencil",
+                tooltip: "에디터 창 열기",
+                tooltipID: "openEditor"
+            ) {
+                FloatingBarTooltipController.shared.hideAll()
                 onOpenEditorBind()
                 onOpenEditor()
             }
 
             Button {
+                FloatingBarTooltipController.shared.hideAll()
                 onOpenSettings()
             } label: {
                 Image(systemName: "gearshape")
@@ -59,9 +109,10 @@ struct QuickCaptureBarView: View {
                     .cornerRadius(8)
             }
             .buttonStyle(.plain)
-            .help("설정")
+            .floatingBarTooltip("앱 설정 열기", id: "settings")
 
             Button {
+                FloatingBarTooltipController.shared.hideAll()
                 if viewModel.confirmCloseEditor() {
                     NSApp.terminate(nil)
                 }
@@ -74,11 +125,12 @@ struct QuickCaptureBarView: View {
                     .cornerRadius(8)
             }
             .buttonStyle(.plain)
-            .help("앱 종료")
+            .floatingBarTooltip("담이 앱 종료", id: "quit")
         }
         .padding(.leading, 8)
         .padding(.trailing, 12)
         .padding(.vertical, 8)
+        .coordinateSpace(name: "floatingBar")
         .background(
             ZStack {
                 theme.barBackground
@@ -96,6 +148,9 @@ struct QuickCaptureBarView: View {
         .tint(theme.accent)
         .onAppear {
             onOpenEditorBind()
+        }
+        .onDisappear {
+            FloatingBarTooltipController.shared.hideAll()
         }
     }
 
@@ -126,7 +181,6 @@ struct QuickCaptureBarView: View {
                 .cornerRadius(8)
             }
             .buttonStyle(.plain)
-            .help("클릭하여 타이머 캡처 취소")
         } else {
             let isActive = viewModel.captureDelay != .none
             Menu {
@@ -163,11 +217,16 @@ struct QuickCaptureBarView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("캡처 지연 타이머 (없음 / 3초 / 5초)")
         }
     }
 
-    private func barButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    private func barButton(
+        title: String,
+        systemImage: String,
+        tooltip: String,
+        tooltipID: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: systemImage)
@@ -182,6 +241,150 @@ struct QuickCaptureBarView: View {
             .cornerRadius(8)
         }
         .buttonStyle(.plain)
+        .floatingBarTooltip(tooltip, id: tooltipID)
+    }
+}
+
+@MainActor
+private final class FloatingBarTooltipController {
+    static let shared = FloatingBarTooltipController()
+
+    private var panel: NSPanel?
+    private var activeID: String?
+
+    func show(text: String, id: String, localRect: CGRect) {
+        guard let barWindow = NSApp.windows.first(where: { $0.title == "빠른 캡처 바" && $0.isVisible }) else {
+            return
+        }
+        activeID = id
+
+        let barFrame = barWindow.frame
+        let buttonScreenRect = NSRect(
+            x: barFrame.minX + localRect.minX,
+            y: barFrame.maxY - localRect.maxY,
+            width: localRect.width,
+            height: localRect.height
+        )
+
+        let tooltipView = Text(text)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(Color(nsColor: NSColor(srgbRed: 0.11, green: 0.11, blue: 0.14, alpha: 0.94)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                    )
+            )
+            .fixedSize()
+
+        let hosting = NSHostingView(rootView: tooltipView)
+        let size = hosting.fittingSize
+        hosting.setFrameSize(size)
+
+        let p: NSPanel
+        if let existing = panel {
+            p = existing
+            p.contentView = hosting
+        } else {
+            p = NSPanel(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.nonactivatingPanel, .borderless],
+                backing: .buffered,
+                defer: false
+            )
+            p.level = .statusBar
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = true
+            p.ignoresMouseEvents = true
+            p.hidesOnDeactivate = false
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            p.contentView = hosting
+            panel = p
+        }
+
+        let visibleFrame = (barWindow.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let isOnRightSide = buttonScreenRect.midX > barFrame.midX
+        var x: CGFloat
+        if isOnRightSide {
+            // Right-side button: place tooltip extending toward the left
+            x = buttonScreenRect.maxX - size.width
+            if x < visibleFrame.minX + 8 {
+                x = buttonScreenRect.minX
+            }
+        } else {
+            // Left-side button: place tooltip extending toward the right
+            x = buttonScreenRect.minX
+            if x + size.width > visibleFrame.maxX - 8 {
+                x = buttonScreenRect.maxX - size.width
+            }
+        }
+        x = min(max(x, visibleFrame.minX + 8), visibleFrame.maxX - size.width - 8)
+
+        var y = barFrame.minY - size.height - 6
+        if y < visibleFrame.minY + 8 {
+            y = barFrame.maxY + 6
+        }
+
+        p.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: true)
+        p.orderFront(nil)
+    }
+
+    func hide(ifMatching id: String) {
+        guard activeID == id else { return }
+        hideAll()
+    }
+
+    func hideAll() {
+        activeID = nil
+        panel?.orderOut(nil)
+    }
+}
+
+private struct FloatingBarTooltipModifier: ViewModifier {
+    let text: String
+    let id: String
+    @State private var buttonRect: CGRect = .zero
+    @State private var isHovering: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear {
+                            buttonRect = geo.frame(in: .named("floatingBar"))
+                        }
+                        .onChange(of: geo.frame(in: .named("floatingBar"))) { _, newRect in
+                            buttonRect = newRect
+                        }
+                }
+            )
+            .onHover { hovering in
+                isHovering = hovering
+                if hovering {
+                    FloatingBarTooltipController.shared.show(text: text, id: id, localRect: buttonRect)
+                } else {
+                    FloatingBarTooltipController.shared.hide(ifMatching: id)
+                }
+            }
+            .onChange(of: text) { _, newText in
+                if isHovering {
+                    FloatingBarTooltipController.shared.show(text: newText, id: id, localRect: buttonRect)
+                }
+            }
+    }
+}
+
+private extension View {
+    func floatingBarTooltip(_ text: String, id: String) -> some View {
+        modifier(FloatingBarTooltipModifier(text: text, id: id))
     }
 }
 
@@ -198,6 +401,7 @@ private final class DragAreaNSView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        FloatingBarTooltipController.shared.hideAll()
         window?.performDrag(with: event)
     }
 

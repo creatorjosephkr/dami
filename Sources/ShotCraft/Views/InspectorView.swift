@@ -25,6 +25,10 @@ struct InspectorView: View {
                     Divider()
                     commonLayerSection(layer)
                 } else {
+                    if viewModel.selectedTool == .stamp {
+                        stampToolInspectorSection
+                        Divider()
+                    }
                     documentInspectorSection
                 }
             }
@@ -35,8 +39,19 @@ struct InspectorView: View {
     }
 
     private func selectedLayerHeader(_ layer: CanvasLayer) -> some View {
-        HStack {
-            Text(layer.displayName)
+        let selectedCount = viewModel.selectedLayerIDs.count
+        let headerTitle: String = {
+            if selectedCount > 1 {
+                if viewModel.selectedStampCount == selectedCount {
+                    return "기본 스탬프 (\(selectedCount)개)"
+                }
+                return "\(layer.displayName) 외 \(selectedCount - 1)개"
+            }
+            return layer.displayName
+        }()
+
+        return HStack {
+            Text(headerTitle)
                 .font(.headline)
             Spacer()
             Button {
@@ -131,7 +146,7 @@ struct InspectorView: View {
         case .text(let props):
             textInspector(id: layer.id, props: props)
         case .stamp(let props):
-            stampInspector(id: layer.id, props: props)
+            stampInspector(layer: layer, props: props)
         case .customIcon(let props):
             customIconInspector(id: layer.id, props: props)
         case .mosaic(let props):
@@ -188,13 +203,16 @@ struct InspectorView: View {
                     .foregroundColor(.secondary)
             }
             if props.kind == .rectangle || props.kind == .ellipse {
-                Toggle("채우기", isOn: Binding(
+                Toggle("면 채우기", isOn: Binding(
                     get: { props.fillEnabled },
                     set: { val in updateShape(id: id) { $0.fillEnabled = val } }
                 ))
                 if props.fillEnabled {
-                    colorRow("채우기 색상", color: props.fillColor) { c in
+                    colorRow("면 색상", color: props.fillColor) { c in
                         updateShape(id: id) { $0.fillColor = c }
+                    }
+                    sliderRow("면 투명도", value: props.fillOpacity, range: 0...1) { v in
+                        updateShape(id: id) { $0.fillOpacity = v }
                     }
                 }
             }
@@ -301,20 +319,50 @@ struct InspectorView: View {
         }
     }
 
-    private func stampInspector(id: UUID, props: StampProperties) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("스탬프 속성")
+    private func stampInspector(layer: CanvasLayer, props: StampProperties) -> some View {
+        let stampCount = viewModel.selectedStampCount
+        let currentSize = Double(((layer.frame.width + layer.frame.height) / 2.0).rounded())
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(stampCount > 1 ? "스탬프 속성 (\(stampCount)개 일괄 적용)" : "스탬프 속성")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
-            if props.kind == .circleNumber || props.kind == .squareNumber {
+            sliderRow("크기", value: currentSize, range: 16...240) { v in
+                settings.model.defaultStampSize = v
+                viewModel.updateSelectedStamps { item, _ in
+                    let center = CGPoint(x: item.frame.midX, y: item.frame.midY)
+                    let s = CGFloat(v)
+                    item.frame = CGRect(x: center.x - s / 2, y: center.y - s / 2, width: s, height: s)
+                }
+            }
+            if stampCount <= 1 && (props.kind == .circleNumber || props.kind == .squareNumber) {
                 Stepper("숫자: \(props.number)", value: Binding(
                     get: { props.number },
-                    set: { v in updateStamp(id: id) { $0.number = v } }
+                    set: { v in updateStamp(id: layer.id) { $0.number = v } }
                 ), in: 1...99)
             }
-            colorRow("배경 색", color: props.color) { c in updateStamp(id: id) { $0.color = c } }
-            colorRow("문자 색", color: props.textColor) { c in updateStamp(id: id) { $0.textColor = c } }
-            shadowEditor("그림자", shadow: props.shadow) { s in updateStamp(id: id) { $0.shadow = s } }
+            colorRow("배경 색", color: props.color) { c in
+                viewModel.updateSelectedStamps { _, p in p.color = c }
+            }
+            colorRow("문자 색", color: props.textColor) { c in
+                viewModel.updateSelectedStamps { _, p in p.textColor = c }
+            }
+            shadowEditor("그림자", shadow: props.shadow) { s in
+                viewModel.updateSelectedStamps { _, p in p.shadow = s }
+            }
+        }
+    }
+
+    private var stampToolInspectorSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("기본 스탬프 설정")
+                .font(.headline)
+            sliderRow("크기", value: settings.model.defaultStampSize, range: 16...240) { v in
+                settings.model.defaultStampSize = v
+            }
+            colorRow("배경 색", color: viewModel.activeStampColor) { c in
+                viewModel.activeStampColor = c
+            }
         }
     }
 
@@ -375,10 +423,10 @@ struct InspectorView: View {
     private func commonLayerSection(_ layer: CanvasLayer) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             sliderRow("불투명도", value: layer.opacity, range: 0.1...1.0) { v in
-                viewModel.updateLayer(id: layer.id) { $0.opacity = v }
+                viewModel.updateSelectedLayers { $0.opacity = v }
             }
             sliderRow("회전", value: layer.rotation, range: -180...180) { v in
-                viewModel.updateLayer(id: layer.id) { $0.rotation = v }
+                viewModel.updateSelectedLayers { $0.rotation = v }
             }
         }
     }
@@ -389,16 +437,71 @@ struct InspectorView: View {
         let targetSize = viewModel.cropTargetRect.size
         let w = targetSize.width
         let h = targetSize.height
-        let newW = max(16, w - viewModel.cropLeft - viewModel.cropRight)
-        let newH = max(16, h - viewModel.cropTop - viewModel.cropBottom)
+        let origW = Int(w.rounded())
+        let origH = Int(h.rounded())
+        let newW = Int(max(16, w - viewModel.cropLeft - viewModel.cropRight).rounded())
+        let newH = Int(max(16, h - viewModel.cropTop - viewModel.cropBottom).rounded())
+        let diffW = origW - newW
+        let diffH = origH - newH
 
         return VStack(alignment: .leading, spacing: 12) {
             Text(viewModel.isCroppingLayer ? "선택 이미지 자르기" : "이미지 자르기 (Crop)")
                 .font(.headline)
 
-            Text("결과 크기: \(Int(newW)) × \(Int(newH)) px")
-                .font(.caption.monospacedDigit())
-                .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("자르기 후 크기")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(newW) × \(newH) px")
+                        .font(.system(size: 13, weight: .bold).monospacedDigit())
+                        .foregroundColor(theme.accent)
+                }
+
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("너비 (W)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Text("\(newW) px")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(theme.surfaceBackground)
+                    .cornerRadius(5)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("높이 (H)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Text("\(newH) px")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(theme.surfaceBackground)
+                    .cornerRadius(5)
+                }
+
+                HStack {
+                    Text("원본: \(origW) × \(origH) px")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    if diffW > 0 || diffH > 0 {
+                        Text("(-\(diffW) × -\(diffH))")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .padding(8)
+            .background(Color.secondary.opacity(0.08))
+            .cornerRadius(7)
 
             Divider()
 

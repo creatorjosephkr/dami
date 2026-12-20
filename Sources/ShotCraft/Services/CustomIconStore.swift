@@ -72,6 +72,38 @@ final class CustomIconStore: ObservableObject {
         return img
     }
 
+    func rawIconAsset(for id: UUID) -> (item: CustomIconItem, data: Data)? {
+        guard let item = items.first(where: { $0.id == id }),
+              let url = fileURL(for: item),
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return (item, data)
+    }
+
+    func restoreEmbeddedIcon(id: UUID, name: String, format: CustomIconFormat, data: Data) {
+        if items.contains(where: { $0.id == id }), image(for: id) != nil {
+            return
+        }
+        let fileName = "\(id.uuidString).\(format.rawValue)"
+        guard let destinationURL = safeFileURL(for: fileName) else { return }
+        do {
+            try data.write(to: destinationURL, options: .atomic)
+            guard let img = NSImage(contentsOf: destinationURL), img.size.width > 0, img.size.height > 0 else {
+                try? fileManager.removeItem(at: destinationURL)
+                return
+            }
+            if !items.contains(where: { $0.id == id }) {
+                let item = CustomIconItem(id: id, name: name, fileName: fileName, format: format)
+                items.append(item)
+                saveIndex()
+            }
+            imageCache[id] = img
+        } catch {
+            try? fileManager.removeItem(at: destinationURL)
+        }
+    }
+
     @discardableResult
     func importIcon(from sourceURL: URL) throws -> CustomIconItem {
         let ext = sourceURL.pathExtension.lowercased()

@@ -256,7 +256,7 @@ struct BorderStyle: Codable, Equatable {
         isEnabled: true,
         color: aluminum,
         width: 1,
-        cornerRadius: 18,
+        cornerRadius: 31,
         isDashed: false
     )
 
@@ -625,6 +625,7 @@ struct ShapeProperties: Codable, Equatable {
     var kind: ShapeKind
     var fillEnabled: Bool
     var fillColor: CodableColor
+    var fillOpacity: Double
     var strokeColor: CodableColor
     var strokeWidth: Double
     var cornerRadius: Double
@@ -633,11 +634,60 @@ struct ShapeProperties: Codable, Equatable {
     var arrowEndStyle: ArrowEndStyle
     var shadow: ShadowStyle
 
+    init(
+        kind: ShapeKind,
+        fillEnabled: Bool,
+        fillColor: CodableColor,
+        fillOpacity: Double = 0.2,
+        strokeColor: CodableColor,
+        strokeWidth: Double,
+        cornerRadius: Double,
+        isDashed: Bool,
+        arrowStartStyle: ArrowStartStyle,
+        arrowEndStyle: ArrowEndStyle,
+        shadow: ShadowStyle
+    ) {
+        self.kind = kind
+        self.fillEnabled = fillEnabled
+        self.fillColor = fillColor
+        self.fillOpacity = fillOpacity
+        self.strokeColor = strokeColor
+        self.strokeWidth = strokeWidth
+        self.cornerRadius = cornerRadius
+        self.isDashed = isDashed
+        self.arrowStartStyle = arrowStartStyle
+        self.arrowEndStyle = arrowEndStyle
+        self.shadow = shadow
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, fillEnabled, fillColor, fillOpacity
+        case strokeColor, strokeWidth, cornerRadius, isDashed
+        case arrowStartStyle, arrowEndStyle, shadow
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try c.decode(ShapeKind.self, forKey: .kind)
+        self.fillEnabled = try c.decodeIfPresent(Bool.self, forKey: .fillEnabled) ?? false
+        self.fillColor = try c.decodeIfPresent(CodableColor.self, forKey: .fillColor) ?? .red
+        self.fillOpacity = try c.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 1.0
+        self.strokeColor = try c.decodeIfPresent(CodableColor.self, forKey: .strokeColor) ?? .red
+        self.strokeWidth = try c.decodeIfPresent(Double.self, forKey: .strokeWidth) ?? 4
+        self.cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 8
+        self.isDashed = try c.decodeIfPresent(Bool.self, forKey: .isDashed) ?? false
+        self.arrowStartStyle = try c.decodeIfPresent(ArrowStartStyle.self, forKey: .arrowStartStyle) ?? .round
+        self.arrowEndStyle = try c.decodeIfPresent(ArrowEndStyle.self, forKey: .arrowEndStyle)
+            ?? ((kind == .arrow || kind == .curvedArrow) ? .triangle : .none)
+        self.shadow = try c.decodeIfPresent(ShadowStyle.self, forKey: .shadow) ?? .none
+    }
+
     static func `default`(kind: ShapeKind) -> ShapeProperties {
         ShapeProperties(
             kind: kind,
             fillEnabled: false,
-            fillColor: CodableColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 0.2),
+            fillColor: .red,
+            fillOpacity: 0.2,
             strokeColor: .red,
             strokeWidth: 4,
             cornerRadius: 8,
@@ -750,7 +800,7 @@ enum CanvasExpandUnit: String, CaseIterable, Identifiable {
     }
 }
 
-struct CanvasExpansion: Equatable {
+struct CanvasExpansion: Codable, Equatable {
     var top: CGFloat = 0
     var bottom: CGFloat = 0
     var left: CGFloat = 0

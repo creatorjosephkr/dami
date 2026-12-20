@@ -26,9 +26,12 @@ build_app_for_arch() {
     cp "${BIN_PATH}" "${MACOS}/${APP_NAME}"
     chmod +x "${MACOS}/${APP_NAME}"
 
-    # Icon
+    # Icons
     if [ -f "assets/AppIcon.icns" ]; then
         cp -f "assets/AppIcon.icns" "${RESOURCES}/AppIcon.icns"
+    fi
+    if [ -f "assets/ProjectIcon.icns" ]; then
+        cp -f "assets/ProjectIcon.icns" "${RESOURCES}/ProjectIcon.icns"
     fi
 
     # Sponsor assets
@@ -102,6 +105,46 @@ LOCEOF
     <false/>
     <key>NSScreenCaptureUsageDescription</key>
     <string>화면, 창, 선택 영역을 캡처하기 위해 화면 기록 권한이 필요합니다.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Dami Project</string>
+            <key>CFBundleTypeIconFile</key>
+            <string>ProjectIcon</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.shotcraft.dami-project</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.shotcraft.dami-project</string>
+            <key>UTTypeDescription</key>
+            <string>담이 프로젝트 파일</string>
+            <key>UTTypeIconFile</key>
+            <string>ProjectIcon</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.json</string>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>dami</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>
 EOF

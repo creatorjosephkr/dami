@@ -164,6 +164,7 @@ final class EditorCanvasNSView: NSView {
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         if extractCustomIconID(from: sender.draggingPasteboard) != nil ||
+           extractProjectFileURL(from: sender.draggingPasteboard) != nil ||
            extractImageFileURL(from: sender.draggingPasteboard) != nil {
             return .copy
         }
@@ -172,10 +173,18 @@ final class EditorCanvasNSView: NSView {
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         if extractCustomIconID(from: sender.draggingPasteboard) != nil ||
+           extractProjectFileURL(from: sender.draggingPasteboard) != nil ||
            extractImageFileURL(from: sender.draggingPasteboard) != nil {
             return .copy
         }
         return []
+    }
+
+    private func extractProjectFileURL(from pb: NSPasteboard) -> URL? {
+        guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] else {
+            return nil
+        }
+        return urls.first { $0.pathExtension.lowercased() == ProjectService.fileExtension }
     }
 
     private func extractImageFileURL(from pb: NSPasteboard) -> URL? {
@@ -199,6 +208,11 @@ final class EditorCanvasNSView: NSView {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let projectURL = extractProjectFileURL(from: sender.draggingPasteboard) {
+            viewModel.openProject(from: projectURL)
+            needsDisplay = true
+            return true
+        }
         if let fileURL = extractImageFileURL(from: sender.draggingPasteboard) {
             viewModel.importImage(from: fileURL)
             needsDisplay = true
@@ -573,6 +587,40 @@ final class EditorCanvasNSView: NSView {
         return nil
     }
 
+    private func shapeKind(for tool: ToolKind) -> ShapeKind? {
+        switch tool {
+        case .rectangle: return .rectangle
+        case .ellipse: return .ellipse
+        case .line: return .line
+        case .polyline: return .polyline
+        case .arrow: return .arrow
+        case .curvedArrow: return .curvedArrow
+        default: return nil
+        }
+    }
+
+    private func hitTestSameToolShape(at point: CGPoint, in layer: CanvasLayer) -> Bool {
+        guard case .shape(let p) = layer.content else { return false }
+        if hitTestShapeBorder(at: point, in: layer) {
+            return true
+        }
+        if p.fillEnabled {
+            switch p.kind {
+            case .rectangle:
+                return layer.frame.contains(point)
+            case .ellipse:
+                let f = layer.frame
+                let rx = max(1, f.width / 2), ry = max(1, f.height / 2)
+                let dx = (point.x - f.midX) / rx
+                let dy = (point.y - f.midY) / ry
+                return hypot(dx, dy) <= 1.0
+            default:
+                break
+            }
+        }
+        return false
+    }
+
     private func hitTestShapeBorder(at point: CGPoint, in layer: CanvasLayer) -> Bool {
         guard case .shape(let p) = layer.content else { return false }
         let tol = max(8 / zoom, CGFloat(p.strokeWidth) * 0.85)
@@ -673,33 +721,33 @@ final class EditorCanvasNSView: NSView {
         cg.setLineWidth(2 / zoom)
         cg.stroke(crop)
 
-        // Edge drag bars (top, bottom, left, right)
-        let barThick: CGFloat = 5 / zoom
-        let barLen: CGFloat = min(44 / zoom, min(crop.width, crop.height) * 0.4)
-        cg.setFillColor(NSColor.white.cgColor)
+        // Edge drag bars (kept inside crop rect so they never clip at canvas edges)
+        let barThick: CGFloat = 6 / zoom
+        let barLenH: CGFloat = min(56 / zoom, max(12 / zoom, crop.width * 0.35))
+        let barLenV: CGFloat = min(56 / zoom, max(12 / zoom, crop.height * 0.35))
         let edgeBars: [CGRect] = [
-            CGRect(x: crop.midX - barLen / 2, y: crop.minY - barThick / 2, width: barLen, height: barThick),
-            CGRect(x: crop.midX - barLen / 2, y: crop.maxY - barThick / 2, width: barLen, height: barThick),
-            CGRect(x: crop.minX - barThick / 2, y: crop.midY - barLen / 2, width: barThick, height: barLen),
-            CGRect(x: crop.maxX - barThick / 2, y: crop.midY - barLen / 2, width: barThick, height: barLen)
+            CGRect(x: crop.midX - barLenH / 2, y: crop.minY, width: barLenH, height: barThick),
+            CGRect(x: crop.midX - barLenH / 2, y: crop.maxY - barThick, width: barLenH, height: barThick),
+            CGRect(x: crop.minX, y: crop.midY - barLenV / 2, width: barThick, height: barLenV),
+            CGRect(x: crop.maxX - barThick, y: crop.midY - barLenV / 2, width: barThick, height: barLenV)
         ]
         for r in edgeBars {
+            cg.setFillColor(NSColor.white.cgColor)
             cg.fill(r)
             cg.setStrokeColor(NSColor.systemBlue.cgColor)
-            cg.setLineWidth(1 / zoom)
+            cg.setLineWidth(1.2 / zoom)
             cg.stroke(r)
         }
 
-        // Corner handles
-        let cs: CGFloat = 10 / zoom
-        let corners = [
-            CGPoint(x: crop.minX, y: crop.minY),
-            CGPoint(x: crop.maxX, y: crop.minY),
-            CGPoint(x: crop.minX, y: crop.maxY),
-            CGPoint(x: crop.maxX, y: crop.maxY)
+        // Corner handles (kept inside crop rect)
+        let cs: CGFloat = 11 / zoom
+        let cornerRects: [CGRect] = [
+            CGRect(x: crop.minX, y: crop.minY, width: cs, height: cs),
+            CGRect(x: crop.maxX - cs, y: crop.minY, width: cs, height: cs),
+            CGRect(x: crop.minX, y: crop.maxY - cs, width: cs, height: cs),
+            CGRect(x: crop.maxX - cs, y: crop.maxY - cs, width: cs, height: cs)
         ]
-        for pt in corners {
-            let hr = CGRect(x: pt.x - cs / 2, y: pt.y - cs / 2, width: cs, height: cs)
+        for hr in cornerRects {
             cg.setFillColor(NSColor.white.cgColor)
             cg.fill(hr)
             cg.setStrokeColor(NSColor.systemBlue.cgColor)
@@ -711,22 +759,44 @@ final class EditorCanvasNSView: NSView {
 
     private func hitTestCropEdge(at point: CGPoint) -> CropEdge? {
         let r = currentCropRect
-        let tol: CGFloat = 12 / zoom
+        let edgeTol: CGFloat = 18 / zoom
+        let cornerTol: CGFloat = min(14 / zoom, min(r.width, r.height) * 0.25)
 
-        let nearLeft = abs(point.x - r.minX) <= tol
-        let nearRight = abs(point.x - r.maxX) <= tol
-        let nearTop = abs(point.y - r.minY) <= tol
-        let nearBottom = abs(point.y - r.maxY) <= tol
+        // 1) Check corners first (using bounded corner tolerance so edge handles remain easy to grab)
+        let corners: [(CropEdge, CGPoint)] = [
+            (.topLeft, CGPoint(x: r.minX, y: r.minY)),
+            (.topRight, CGPoint(x: r.maxX, y: r.minY)),
+            (.bottomLeft, CGPoint(x: r.minX, y: r.maxY)),
+            (.bottomRight, CGPoint(x: r.maxX, y: r.maxY))
+        ]
+        var bestCorner: (edge: CropEdge, dist: CGFloat)?
+        for (edge, pt) in corners {
+            let dx = abs(point.x - pt.x)
+            let dy = abs(point.y - pt.y)
+            if dx <= cornerTol && dy <= cornerTol {
+                let d = hypot(dx, dy)
+                if bestCorner == nil || d < bestCorner!.dist {
+                    bestCorner = (edge, d)
+                }
+            }
+        }
+        if let hit = bestCorner { return hit.edge }
 
-        if nearLeft && nearTop { return .topLeft }
-        if nearRight && nearTop { return .topRight }
-        if nearLeft && nearBottom { return .bottomLeft }
-        if nearRight && nearBottom { return .bottomRight }
-        if nearTop && point.x >= r.minX - tol && point.x <= r.maxX + tol { return .top }
-        if nearBottom && point.x >= r.minX - tol && point.x <= r.maxX + tol { return .bottom }
-        if nearLeft && point.y >= r.minY - tol && point.y <= r.maxY + tol { return .left }
-        if nearRight && point.y >= r.minY - tol && point.y <= r.maxY + tol { return .right }
-        return nil
+        // 2) Check top / bottom / left / right edges and pick the closest one
+        var candidates: [(edge: CropEdge, dist: CGFloat)] = []
+        if point.x >= r.minX - edgeTol && point.x <= r.maxX + edgeTol {
+            let dTop = abs(point.y - r.minY)
+            if dTop <= edgeTol { candidates.append((.top, dTop)) }
+            let dBottom = abs(point.y - r.maxY)
+            if dBottom <= edgeTol { candidates.append((.bottom, dBottom)) }
+        }
+        if point.y >= r.minY - edgeTol && point.y <= r.maxY + edgeTol {
+            let dLeft = abs(point.x - r.minX)
+            if dLeft <= edgeTol { candidates.append((.left, dLeft)) }
+            let dRight = abs(point.x - r.maxX)
+            if dRight <= edgeTol { candidates.append((.right, dRight)) }
+        }
+        return candidates.min(by: { $0.dist < $1.dist })?.edge
     }
 
     private func drawExpandOverlay(cg: CGContext) {
@@ -844,7 +914,7 @@ final class EditorCanvasNSView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+        addTrackingArea(NSTrackingArea(rect: bounds.insetBy(dx: -36, dy: -36), options: [.mouseMoved, .activeAlways], owner: self, userInfo: nil))
     }
 
     private func hitTestRotationZone(at point: CGPoint, in layer: CanvasLayer) -> Bool {
@@ -963,7 +1033,21 @@ final class EditorCanvasNSView: NSView {
                 Self.rotationCursor.set()
                 return
             }
-            if hitTestShapeBorder(at: pt, in: layer) {
+            if hitTestSameToolShape(at: pt, in: layer) {
+                Self.moveCursor.set()
+                return
+            }
+            NSCursor.arrow.set()
+        } else if let targetKind = shapeKind(for: viewModel.selectedTool) {
+            let hoveredSameShape = viewModel.document.layers.reversed().contains { layer in
+                if case .shape(let p) = layer.content,
+                   p.kind == targetKind,
+                   hitTestSameToolShape(at: pt, in: layer) {
+                    return true
+                }
+                return false
+            }
+            if hoveredSameShape {
                 Self.moveCursor.set()
                 return
             }
@@ -1134,6 +1218,9 @@ final class EditorCanvasNSView: NSView {
         if tool == .crop {
             activeCropEdge = hitTestCropEdge(at: pt)
             initialCropInsets = (viewModel.cropTop, viewModel.cropBottom, viewModel.cropLeft, viewModel.cropRight)
+            if let edge = activeCropEdge {
+                cursor(for: edge).set()
+            }
             return
         }
 
@@ -1198,6 +1285,8 @@ final class EditorCanvasNSView: NSView {
                     return
                 }
             }
+            selectedAnchorIndex = nil
+            viewModel.selectedLayerIDs.removeAll()
             isCreatingLayer = true
             needsDisplay = true
             return
@@ -1369,21 +1458,30 @@ final class EditorCanvasNSView: NSView {
                     }
                     return
                 }
-                if hitTestShapeBorder(at: pt, in: layer) {
-                    isDraggingSelection = true
-                    initialLayerFrames = [layer.id: layer.frame]
-                    initialLinePoints = [:]
-                    initialControlPoints = [:]
-                    if let sp = layer.startPoint, let ep = layer.endPoint {
-                        initialLinePoints[layer.id] = (sp, ep)
-                    }
-                    if let pts = layer.controlPoints {
-                        initialControlPoints[layer.id] = pts
-                    }
+                if hitTestSameToolShape(at: pt, in: layer) {
+                    beginDraggingCurrentSelection()
                     return
                 }
             }
-            // Otherwise draw a new shape
+            // Allow selecting & moving an existing shape drawn with the same shape tool
+            if let targetKind = shapeKind(for: tool) {
+                for layer in viewModel.document.layers.reversed() {
+                    if case .shape(let p) = layer.content,
+                       p.kind == targetKind,
+                       hitTestSameToolShape(at: pt, in: layer) {
+                        if !viewModel.selectedLayerIDs.contains(layer.id) {
+                            selectedAnchorIndex = nil
+                            viewModel.selectedLayerIDs = viewModel.expandedSelectionIDs(for: layer.id)
+                        }
+                        beginDraggingCurrentSelection()
+                        needsDisplay = true
+                        return
+                    }
+                }
+            }
+            // Otherwise deselect any currently selected layer and start drawing a new shape
+            selectedAnchorIndex = nil
+            viewModel.selectedLayerIDs.removeAll()
             isCreatingLayer = true
             needsDisplay = true
         }
@@ -1393,7 +1491,18 @@ final class EditorCanvasNSView: NSView {
         guard shift else { return current }
         let dx = current.x - start.x
         let dy = current.y - start.y
-        if tool == .line || tool == .polyline || tool == .arrow || tool == .curvedArrow {
+        if tool == .arrow {
+            // Snap to horizontal, vertical, or 45-degree diagonal
+            let len = hypot(dx, dy)
+            guard len > 0.001 else { return current }
+            let step = CGFloat.pi / 4.0
+            let snappedAngle = (atan2(dy, dx) / step).rounded() * step
+            let cosVal = cos(snappedAngle)
+            let sinVal = sin(snappedAngle)
+            let nx = abs(cosVal) < 1e-10 ? 0 : cosVal * len
+            let ny = abs(sinVal) < 1e-10 ? 0 : sinVal * len
+            return CGPoint(x: start.x + nx, y: start.y + ny)
+        } else if tool == .line || tool == .polyline || tool == .curvedArrow {
             // Snap strictly to horizontal or vertical
             if abs(dx) >= abs(dy) {
                 return CGPoint(x: current.x, y: start.y)
@@ -1483,6 +1592,7 @@ final class EditorCanvasNSView: NSView {
         }
 
         if let edge = activeCropEdge {
+            cursor(for: edge).set()
             let targetSize = viewModel.cropTargetRect.size
             let contentW = targetSize.width
             let contentH = targetSize.height
@@ -1540,10 +1650,16 @@ final class EditorCanvasNSView: NSView {
             viewModel.updateLayer(id: id) { layer in
                 var s = layer.startPoint ?? CGPoint(x: layer.frame.minX, y: layer.frame.minY)
                 var e = layer.endPoint ?? CGPoint(x: layer.frame.maxX, y: layer.frame.maxY)
+                let endpointTool: ToolKind = {
+                    if case .shape(let p) = layer.content, p.kind == .arrow {
+                        return .arrow
+                    }
+                    return .line
+                }()
                 if endIdx == 0 {
-                    s = constrainedPoint(from: e, to: rawCurrent, tool: .line, shift: isShift)
+                    s = constrainedPoint(from: e, to: rawCurrent, tool: endpointTool, shift: isShift)
                 } else {
-                    e = constrainedPoint(from: s, to: rawCurrent, tool: .line, shift: isShift)
+                    e = constrainedPoint(from: s, to: rawCurrent, tool: endpointTool, shift: isShift)
                 }
                 layer.startPoint = s
                 layer.endPoint = e
@@ -1918,7 +2034,7 @@ final class EditorCanvasNSView: NSView {
     }
 
     private func placeStamp(at point: CGPoint) {
-        let size: CGFloat = 44
+        let size: CGFloat = CGFloat(viewModel.settings.model.defaultStampSize)
         let frame = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
         var props = StampProperties.default
         props.kind = viewModel.activeStampKind
@@ -2412,6 +2528,14 @@ private final class CenteredClipView: NSClipView {
             rect.origin.y = (docFrame.height - rect.height) / 2.0
         }
         return rect
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit === self, let docView = documentView {
+            return docView
+        }
+        return hit
     }
 }
 
