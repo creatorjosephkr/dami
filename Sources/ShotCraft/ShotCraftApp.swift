@@ -1,0 +1,181 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+    let viewModel = EditorViewModel()
+    var barWindow: NSWindow?
+    var editorWindow: NSWindow?
+    var settingsWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        _ = EmbeddedFontManager.shared
+        viewModel.onRequestShowEditor = { [weak self] in
+            self?.openEditorWindow()
+        }
+        showCaptureBar()
+        UpdateChecker.shared.checkForUpdates(silent: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            showCaptureBar()
+        }
+        return true
+    }
+
+    func showCaptureBar() {
+        if let existing = barWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let barView = QuickCaptureBarView(
+            viewModel: viewModel,
+            onOpenEditor: { [weak self] in
+                self?.openEditorWindow()
+            },
+            onOpenSettings: { [weak self] in
+                self?.openSettingsWindow()
+            }
+        )
+        let hosting = NSHostingView(rootView: barView)
+        let fit = hosting.fittingSize
+        let barSize = NSSize(width: max(320, fit.width), height: max(48, fit.height))
+        hosting.setFrameSize(barSize)
+
+        let window = NSPanel(
+            contentRect: NSRect(origin: .zero, size: barSize),
+            styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.standardWindowButton(.closeButton)?.isHidden = true
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
+        window.isMovableByWindowBackground = true
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = true
+        window.contentView = hosting
+
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let vf = screen.visibleFrame
+            let x = vf.midX - barSize.width / 2
+            let y = vf.maxY - barSize.height - 28
+            window.setFrameOrigin(NSPoint(x: x, y: y))
+        } else {
+            window.center()
+        }
+
+        barWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func openEditorWindow() {
+        if let existing = editorWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let editorView = MainEditorView(viewModel: viewModel)
+            .frame(minWidth: 1080, minHeight: 640)
+            .preferredColorScheme(.dark)
+        let hosting = NSHostingView(rootView: editorView)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1340, height: 780),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "담이 (Dami) - Mac OS Screen Shot"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = hosting
+        window.center()
+
+        editorWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func openSettingsWindow() {
+        if let existing = settingsWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let settingsView = SettingsView()
+            .preferredColorScheme(.dark)
+        let hosting = NSHostingView(rootView: settingsView)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 460),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "담이 설정"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = hosting
+        window.center()
+
+        settingsWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+@main
+struct ShotCraftApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        MenuBarExtra("담이 (Dami)", systemImage: "camera.viewfinder") {
+            Button("전체 화면 캡처") {
+                appDelegate.viewModel.startFullScreenCaptureFlow(append: false)
+            }
+            Button("사각형 영역 캡처") {
+                appDelegate.viewModel.startRegionCapture(append: false)
+            }
+            Button("창 캡처") {
+                appDelegate.viewModel.startWindowCapture(append: false)
+            }
+            Divider()
+            Button("클립보드 복사") {
+                appDelegate.viewModel.copyToClipboard()
+            }
+            Button("저장 (PNG/JPG)...") {
+                appDelegate.viewModel.saveAs()
+            }
+            Divider()
+            Button("에디터 창 열기") {
+                appDelegate.openEditorWindow()
+            }
+            Button("캡처 바 열기") {
+                appDelegate.showCaptureBar()
+            }
+            Button("설정...") {
+                appDelegate.openSettingsWindow()
+            }
+            Button("업데이트 확인...") {
+                UpdateChecker.shared.checkForUpdates(silent: false)
+            }
+            Divider()
+            Button("앱 종료") {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+}

@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_NAME="ShotCraft"
+BUNDLE_NAME="Dami"
+BUILD_DIR="build"
+APP_BUNDLE="${BUILD_DIR}/${BUNDLE_NAME}.app"
+CONTENTS="${APP_BUNDLE}/Contents"
+MACOS="${CONTENTS}/MacOS"
+RESOURCES="${CONTENTS}/Resources"
+
+swift build -c release
+
+rm -rf "${APP_BUNDLE}"
+mkdir -p "${MACOS}" "${RESOURCES}"
+
+cp ".build/release/${APP_NAME}" "${MACOS}/${APP_NAME}"
+chmod +x "${MACOS}/${APP_NAME}"
+
+# Bundle app icon
+if [ -f "assets/AppIcon.icns" ]; then
+    cp -f "assets/AppIcon.icns" "${RESOURCES}/AppIcon.icns"
+fi
+
+# Bundle embedded fonts referenced by fonts.md (skip zip archives)
+if [ -d "fonts" ]; then
+    mkdir -p "${RESOURCES}/Fonts"
+    cp -f fonts/*.ttf "${RESOURCES}/Fonts/" 2>/dev/null || true
+    cp -f fonts/*.otf "${RESOURCES}/Fonts/" 2>/dev/null || true
+    cp -f fonts/fonts.md "${RESOURCES}/Fonts/" 2>/dev/null || true
+fi
+
+cat > "${CONTENTS}/Info.plist" << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>ko</string>
+    <key>CFBundleExecutable</key>
+    <string>ShotCraft</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.shotcraft.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleDisplayName</key>
+    <string>담이 (Dami)</string>
+    <key>CFBundleName</key>
+    <string>담이</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>LSUIElement</key>
+    <false/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>화면, 창, 선택 영역을 캡처하기 위해 화면 기록 권한이 필요합니다.</string>
+</dict>
+</plist>
+EOF
+
+CERT_NAME="ShotCraft Local Dev"
+if security find-certificate -c "${CERT_NAME}" "${HOME}/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
+    codesign --force --deep --sign "${CERT_NAME}" \
+        --identifier "com.shotcraft.app" \
+        "${APP_BUNDLE}"
+    echo "Signed with persistent certificate: ${CERT_NAME}"
+else
+    codesign --force --deep --sign - \
+        --identifier "com.shotcraft.app" \
+        "${APP_BUNDLE}"
+    echo "Warning: '${CERT_NAME}' not found. Run ./scripts/setup_dev_cert.sh once for persistent TCC permissions."
+fi
+
+echo "Bundled: ${APP_BUNDLE}"

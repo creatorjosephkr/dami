@@ -1,0 +1,83 @@
+import Foundation
+
+final class AppSettings: ObservableObject {
+    static let shared = AppSettings()
+
+    private let defaults = UserDefaults.standard
+    private let key = "ShotCraft.AppSettings.v3"
+
+    struct DataModel: Codable {
+        var autoCopyToClipboard: Bool = true
+        var autoSaveToFile: Bool = false
+        var autoSaveFolder: String = {
+            let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            return desktop?.path ?? NSHomeDirectory()
+        }()
+        var filenameTemplate: String = "Dami_yyyy-MM-dd_HH-mm-ss"
+        var defaultExportFormat: ExportImageFormat = .png
+        var jpgQuality: Double = 0.9
+        var jpgBackgroundColor: CodableColor = .white
+        var dualMonitorMode: DualMonitorResolutionMode = .keepOriginal
+        var defaultWindowShadow: ShadowStyle = .default
+        var defaultRegionBorder: BorderStyle = .regionDefault
+        var canvasBackground: CanvasBackgroundMode = .white
+        var watermark: WatermarkConfig = .default
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            autoCopyToClipboard = try c.decodeIfPresent(Bool.self, forKey: .autoCopyToClipboard) ?? true
+            autoSaveToFile = try c.decodeIfPresent(Bool.self, forKey: .autoSaveToFile) ?? false
+            let defaultDesktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()
+            autoSaveFolder = try c.decodeIfPresent(String.self, forKey: .autoSaveFolder) ?? defaultDesktop
+            filenameTemplate = try c.decodeIfPresent(String.self, forKey: .filenameTemplate) ?? "Dami_yyyy-MM-dd_HH-mm-ss"
+            defaultExportFormat = try c.decodeIfPresent(ExportImageFormat.self, forKey: .defaultExportFormat) ?? .png
+            jpgQuality = try c.decodeIfPresent(Double.self, forKey: .jpgQuality) ?? 0.9
+            jpgBackgroundColor = try c.decodeIfPresent(CodableColor.self, forKey: .jpgBackgroundColor) ?? .white
+            dualMonitorMode = try c.decodeIfPresent(DualMonitorResolutionMode.self, forKey: .dualMonitorMode) ?? .keepOriginal
+            defaultWindowShadow = try c.decodeIfPresent(ShadowStyle.self, forKey: .defaultWindowShadow) ?? .default
+            defaultRegionBorder = try c.decodeIfPresent(BorderStyle.self, forKey: .defaultRegionBorder) ?? .regionDefault
+            canvasBackground = try c.decodeIfPresent(CanvasBackgroundMode.self, forKey: .canvasBackground) ?? .white
+            watermark = try c.decodeIfPresent(WatermarkConfig.self, forKey: .watermark) ?? .default
+        }
+    }
+
+    @Published var model: DataModel {
+        didSet { save() }
+    }
+
+    private init() {
+        if let data = defaults.data(forKey: key),
+           let decoded = try? JSONDecoder().decode(DataModel.self, from: data) {
+            self.model = decoded
+        } else {
+            self.model = DataModel()
+        }
+    }
+
+    func save() {
+        if let data = try? JSONEncoder().encode(model) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    func generateFilename(ext: String) -> String {
+        let formatter = DateFormatter()
+        let template = model.filenameTemplate
+        let now = Date()
+
+        // Replace common date tokens if present
+        let formatted: String
+        if template.contains("yyyy") || template.contains("HH") {
+            formatter.dateFormat = template
+                .replacingOccurrences(of: "Dami_", with: "'Dami_'")
+                .replacingOccurrences(of: "ShotCraft_", with: "'ShotCraft_'")
+            formatted = formatter.string(from: now)
+        } else {
+            formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+            formatted = "\(template)_\(formatter.string(from: now))"
+        }
+        return "\(formatted).\(ext)"
+    }
+}

@@ -1,0 +1,1618 @@
+import AppKit
+import SwiftUI
+
+struct CanvasEditorView: NSViewRepresentable {
+    @ObservedObject var viewModel: EditorViewModel
+    @ObservedObject var settings = AppSettings.shared
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        let clipView = CenteredClipView()
+        clipView.backgroundMode = settings.model.canvasBackground
+        clipView.drawsBackground = true
+        scrollView.contentView = clipView
+
+        scrollView.hasHorizontalScroller = true
+        scrollView.hasVerticalScroller = true
+        scrollView.allowsMagnification = true
+        scrollView.minMagnification = 0.25
+        scrollView.maxMagnification = 4.0
+        scrollView.drawsBackground = false
+
+        let canvasView = EditorCanvasNSView(viewModel: viewModel)
+        scrollView.documentView = canvasView
+        context.coordinator.canvasView = canvasView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let canvasView = context.coordinator.canvasView else { return }
+        _ = settings.model.watermark
+        _ = viewModel.document.layers
+        _ = viewModel.curvedArrowEditMode
+        _ = (viewModel.cropTop, viewModel.cropBottom, viewModel.cropLeft, viewModel.cropRight)
+        let bgMode = settings.model.canvasBackground
+        if let clipView = scrollView.contentView as? CenteredClipView,
+           clipView.backgroundMode != bgMode {
+            clipView.backgroundMode = bgMode
+            clipView.needsDisplay = true
+        }
+        let docSize = viewModel.document.canvasSize
+        let scaled = NSSize(width: docSize.width * viewModel.zoom, height: docSize.height * viewModel.zoom)
+        let shouldForceCenter = context.coordinator.lastCenterTrigger != viewModel.centerCanvasTrigger
+        if shouldForceCenter {
+            context.coordinator.lastCenterTrigger = viewModel.centerCanvasTrigger
+        }
+
+        if canvasView.frame.size != scaled || shouldForceCenter {
+            let clipView = scrollView.contentView
+            let oldSize = canvasView.frame.size
+            let centerRatioX: CGFloat = shouldForceCenter ? 0.5 : (oldSize.width > 0 ? clipView.bounds.midX / oldSize.width : 0.5)
+            let centerRatioY: CGFloat = shouldForceCenter ? 0.5 : (oldSize.height > 0 ? clipView.bounds.midY / oldSize.height : 0.5)
+
+            canvasView.setFrameSize(scaled)
+
+            let newOrigin = NSPoint(
+                x: centerRatioX * scaled.width - clipView.bounds.width / 2,
+                y: centerRatioY * scaled.height - clipView.bounds.height / 2
+            )
+            clipView.scroll(to: newOrigin)
+            scrollView.reflectScrolledClipView(clipView)
+        }
+        canvasView.needsDisplay = true
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    final class Coordinator {
+        weak var canvasView: EditorCanvasNSView?
+        var lastCenterTrigger: Int = 0
+    }
+}
+
+final class EditorCanvasNSView: NSView {
+    private let viewModel: EditorViewModel
+    private var dragStart: CGPoint?
+    private var dragCurrent: CGPoint?
+    private var activeResizeHandle: ResizeHandle?
+    private var isRotatingSelection = false
+    private var rotationStartAngle: Double = 0
+    private var rotationInitialValue: Double = 0
+    private var isDraggingSelection = false
+    private var isCreatingLayer = false
+    private var isMarqueeSelecting = false
+    private var isPanning = false
+    private var isSpacePressed = false
+    private var panStartScreenPoint: NSPoint?
+    private var panStartOrigin: NSPoint?
+    private var initialLayerFrames: [UUID: CGRect] = [:]
+    private var initialLinePoints: [UUID: (CGPoint, CGPoint)] = [:]
+    private var initialControlPoints: [UUID: [CGPoint]] = [:]
+    private var pushedUndoForDrag = false
+    private var activeCropEdge: CropEdge?
+    private var initialCropInsets: (top: CGFloat, bottom: CGFloat, left: CGFloat, right: CGFloat) = (0, 0, 0, 0)
+
+    // Curved arrow pen creation & anchor editing
+    private var draftCurvedPoints: [CGPoint] = []
+    private var hoverDocPoint: CGPoint?
+    private var activeAnchorIndex: Int?
+    private var selectedAnchorIndex: Int?
+    private var activeBezierHandle: (anchorIndex: Int, isOut: Bool)?
+    private var activeEndpointIndex: Int? // 0 = startPoint, 1 = endPoint for line/arrow
+    private var contextMenuAnchorIndex: Int?
+    private var contextMenuDocPoint: CGPoint?
+    private var curvedToolbarHost: NSHostingView<CurvedArrowFloatingBar>?
+
+    private enum CropEdge {
+        case top, bottom, left, right
+        case topLeft, topRight, bottomLeft, bottomRight
+    }
+
+    private enum ResizeHandle: CaseIterable {
+        case topLeft, topRight, bottomLeft, bottomRight
+    }
+
+    init(viewModel: EditorViewModel) {
+        self.viewModel = viewModel
+        super.init(frame: NSRect(origin: .zero, size: viewModel.document.canvasSize))
+        wantsLayer = true
+        registerForDraggedTypes([.string, .damiCustomIconID])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
+
+    private var zoom: CGFloat { max(0.1, viewModel.zoom) }
+
+    private func docPoint(from event: NSEvent) -> CGPoint {
+        let p = convert(event.locationInWindow, from: nil)
+        return CGPoint(x: p.x / zoom, y: p.y / zoom)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if extractCustomIconID(from: sender.draggingPasteboard) != nil {
+            return .copy
+        }
+        return []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if extractCustomIconID(from: sender.draggingPasteboard) != nil {
+            return .copy
+        }
+        return []
+    }
+
+    private func extractCustomIconID(from pb: NSPasteboard) -> UUID? {
+        if let str = pb.string(forType: .string), str.hasPrefix("DAMI_ICON:") {
+            let uuidStr = String(str.dropFirst("DAMI_ICON:".count))
+            return UUID(uuidString: uuidStr)
+        }
+        if let data = pb.data(forType: .damiCustomIconID),
+           let idString = String(data: data, encoding: .utf8) {
+            return UUID(uuidString: idString)
+        }
+        return nil
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let iconID = extractCustomIconID(from: sender.draggingPasteboard) else {
+            return false
+        }
+        let localPt = convert(sender.draggingLocation, from: nil)
+        let docPt = CGPoint(x: localPt.x / zoom, y: localPt.y / zoom)
+
+        let size: CGFloat = 64
+        let frame = CGRect(x: docPt.x - size / 2, y: docPt.y - size / 2, width: size, height: size)
+        let props = CustomIconProperties(
+            iconID: iconID,
+            tintEnabled: false,
+            tintColor: .red,
+            shadow: .none
+        )
+        let layer = CanvasLayer(frame: frame, content: .customIcon(props))
+        viewModel.addLayer(layer)
+        viewModel.selectedTool = .select
+        needsDisplay = true
+        return true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let cg = NSGraphicsContext.current?.cgContext else { return }
+        let docSize = viewModel.document.canvasSize
+
+        cg.saveGState()
+        cg.scaleBy(x: zoom, y: zoom)
+
+        // Render document image (non-destructive, preserving alpha + shadow + mosaic + watermark)
+        let rendered = CanvasRenderer.renderDocument(
+            viewModel.document,
+            watermark: viewModel.settings.model.watermark,
+            scale: 1.0,
+            includeWatermark: true,
+            backgroundColor: nil
+        )
+        rendered.draw(in: CGRect(origin: .zero, size: docSize))
+
+        // Draw selection outlines & resize handles
+        for id in viewModel.selectedLayerIDs {
+            if let layer = viewModel.document.layers.first(where: { $0.id == id }) {
+                drawSelectionOverlay(for: layer, cg: cg)
+            }
+        }
+
+        // Draw creation preview (real-time arrow/line/curvedArrow/rectangle/ellipse!)
+        if isCreatingLayer, let s = dragStart, let c = dragCurrent {
+            let tool = viewModel.selectedTool
+            if tool == .line || tool == .arrow {
+                let kind: ShapeKind = tool == .line ? .line : .arrow
+                var props = ShapeProperties.default(kind: kind)
+                props.strokeColor = viewModel.activeShapeColor
+                props.strokeWidth = viewModel.activeShapeWidth
+                let rect = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(c.x - s.x), height: abs(c.y - s.y)).insetBy(dx: -12, dy: -12)
+                let previewLayer = CanvasLayer(frame: rect, startPoint: s, endPoint: c, content: .shape(props))
+                CanvasRenderer.drawLayer(previewLayer, cg: cg)
+            } else if tool == .curvedArrow {
+                var props = ShapeProperties.default(kind: .curvedArrow)
+                props.strokeColor = viewModel.activeShapeColor
+                props.strokeWidth = viewModel.activeShapeWidth
+                let pts = [s, c]
+                let frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
+                let previewLayer = CanvasLayer(frame: frame, controlPoints: pts, content: .shape(props))
+                CanvasRenderer.drawLayer(previewLayer, cg: cg)
+                drawAnchorHandles(points: pts, cg: cg)
+            } else if tool == .rectangle || tool == .ellipse {
+                let kind: ShapeKind = tool == .rectangle ? .rectangle : .ellipse
+                var props = ShapeProperties.default(kind: kind)
+                props.strokeColor = viewModel.activeShapeColor
+                props.strokeWidth = viewModel.activeShapeWidth
+                let rect = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(c.x - s.x), height: abs(c.y - s.y))
+                let previewLayer = CanvasLayer(frame: rect, content: .shape(props))
+                CanvasRenderer.drawLayer(previewLayer, cg: cg)
+            } else {
+                let previewRect = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(c.x - s.x), height: abs(c.y - s.y))
+                cg.setStrokeColor(NSColor.systemBlue.cgColor)
+                cg.setLineWidth(1.5 / zoom)
+                cg.setLineDash(phase: 0, lengths: [4, 4])
+                cg.stroke(previewRect)
+            }
+        }
+
+        // Draw crop overlay when crop tool is active
+        if viewModel.selectedTool == .crop && (viewModel.isCroppingLayer || viewModel.document.baseImage != nil) {
+            drawCropOverlay(cg: cg)
+        }
+
+        // Draw marquee selection box
+        if isMarqueeSelecting, let s = dragStart, let c = dragCurrent {
+            let rect = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(c.x - s.x), height: abs(c.y - s.y))
+            cg.setFillColor(NSColor.systemBlue.withAlphaComponent(0.12).cgColor)
+            cg.fill(rect)
+            cg.setStrokeColor(NSColor.systemBlue.cgColor)
+            cg.setLineWidth(1 / zoom)
+            cg.stroke(rect)
+        }
+
+        cg.restoreGState()
+        updateCurvedArrowFloatingBar()
+    }
+
+    private func updateCurvedArrowFloatingBar() {
+        guard viewModel.selectedLayerIDs.count == 1,
+              let layer = viewModel.primarySelectedLayer,
+              case .shape(let p) = layer.content,
+              p.kind == .curvedArrow else {
+            curvedToolbarHost?.isHidden = true
+            return
+        }
+
+        if curvedToolbarHost == nil {
+            let bar = CurvedArrowFloatingBar(viewModel: viewModel)
+            let host = NSHostingView(rootView: bar)
+            host.wantsLayer = true
+            host.layer?.backgroundColor = NSColor.clear.cgColor
+            addSubview(host)
+            curvedToolbarHost = host
+        }
+
+        guard let host = curvedToolbarHost else { return }
+        host.isHidden = false
+        let barSize = host.fittingSize
+        let x = max(6, min(bounds.width - barSize.width - 6, layer.frame.midX * zoom - barSize.width / 2))
+        let y = max(6, layer.frame.minY * zoom - barSize.height - 10)
+        host.frame = NSRect(origin: NSPoint(x: x, y: y), size: barSize)
+    }
+
+    private func handleRects(for frame: CGRect) -> [ResizeHandle: CGRect] {
+        let s: CGFloat = 8 / zoom
+        return [
+            .topLeft: CGRect(x: frame.minX - s / 2, y: frame.minY - s / 2, width: s, height: s),
+            .topRight: CGRect(x: frame.maxX - s / 2, y: frame.minY - s / 2, width: s, height: s),
+            .bottomLeft: CGRect(x: frame.minX - s / 2, y: frame.maxY - s / 2, width: s, height: s),
+            .bottomRight: CGRect(x: frame.maxX - s / 2, y: frame.maxY - s / 2, width: s, height: s)
+        ]
+    }
+
+    private func drawSelectionOverlay(for layer: CanvasLayer, cg: CGContext) {
+        if case .shape(let p) = layer.content {
+            if p.kind == .curvedArrow, let pts = layer.controlPoints {
+                // Draw Bezier curvature handles for the currently clicked anchor
+                if viewModel.selectedLayerIDs.count == 1,
+                   let selIdx = selectedAnchorIndex,
+                   selIdx < pts.count {
+                    drawBezierHandles(for: layer, anchorIndex: selIdx, cg: cg)
+                }
+                drawAnchorHandles(points: pts, highlightedIndex: selectedAnchorIndex, cg: cg)
+                return
+            }
+            if p.kind == .line || p.kind == .arrow {
+                let s = layer.startPoint ?? CGPoint(x: layer.frame.minX, y: layer.frame.minY)
+                let e = layer.endPoint ?? CGPoint(x: layer.frame.maxX, y: layer.frame.maxY)
+                drawAnchorHandles(points: [s, e], cg: cg)
+                return
+            }
+        }
+        cg.saveGState()
+        if layer.rotation != 0 {
+            let center = CGPoint(x: layer.frame.midX, y: layer.frame.midY)
+            cg.translateBy(x: center.x, y: center.y)
+            cg.rotate(by: CGFloat(layer.rotation) * .pi / 180.0)
+            cg.translateBy(x: -center.x, y: -center.y)
+        }
+        cg.setStrokeColor(NSColor.systemBlue.cgColor)
+        cg.setLineWidth(1.5 / zoom)
+        cg.stroke(layer.frame)
+
+        let handles = handleRects(for: layer.frame)
+        for (_, hr) in handles {
+            cg.setFillColor(NSColor.white.cgColor)
+            cg.fill(hr)
+            cg.setStrokeColor(NSColor.systemBlue.cgColor)
+            cg.setLineWidth(1.2 / zoom)
+            cg.stroke(hr)
+        }
+        cg.restoreGState()
+    }
+
+    private func drawAnchorHandles(points: [CGPoint], highlightedIndex: Int? = nil, cg: CGContext) {
+        let r: CGFloat = 5.5 / zoom
+        cg.saveGState()
+        for (idx, pt) in points.enumerated() {
+            let rect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
+            let isHighlighted = highlightedIndex == idx
+            cg.setFillColor(isHighlighted ? NSColor.systemBlue.cgColor : NSColor.white.cgColor)
+            cg.fillEllipse(in: rect)
+            cg.setStrokeColor(isHighlighted ? NSColor.white.cgColor : NSColor.systemBlue.cgColor)
+            cg.setLineWidth(1.8 / zoom)
+            cg.strokeEllipse(in: rect)
+        }
+        cg.restoreGState()
+    }
+
+    private func bezierHandlePositions(for layer: CanvasLayer, anchorIndex i: Int) -> (inPt: CGPoint?, outPt: CGPoint?) {
+        guard let pts = layer.controlPoints, i >= 0, i < pts.count else { return (nil, nil) }
+        var inPt: CGPoint?
+        var outPt: CGPoint?
+        if i > 0 {
+            let (_, cp2) = CanvasRenderer.segmentControlPoints(points: pts, handles: layer.handleOffsets, segmentIndex: i - 1)
+            inPt = cp2
+        }
+        if i < pts.count - 1 {
+            let (cp1, _) = CanvasRenderer.segmentControlPoints(points: pts, handles: layer.handleOffsets, segmentIndex: i)
+            outPt = cp1
+        }
+        return (inPt, outPt)
+    }
+
+    private func drawBezierHandles(for layer: CanvasLayer, anchorIndex i: Int, cg: CGContext) {
+        guard let pts = layer.controlPoints, i < pts.count else { return }
+        let anchor = pts[i]
+        let (inPt, outPt) = bezierHandlePositions(for: layer, anchorIndex: i)
+        let kr: CGFloat = 4.5 / zoom
+
+        cg.saveGState()
+        cg.setStrokeColor(NSColor.systemCyan.cgColor)
+        cg.setLineWidth(1.2 / zoom)
+
+        for maybePt in [inPt, outPt] {
+            guard let pt = maybePt else { continue }
+            cg.move(to: anchor)
+            cg.addLine(to: pt)
+            cg.strokePath()
+
+            let rect = CGRect(x: pt.x - kr, y: pt.y - kr, width: kr * 2, height: kr * 2)
+            cg.setFillColor(NSColor.systemCyan.cgColor)
+            cg.fillEllipse(in: rect)
+            cg.setStrokeColor(NSColor.white.cgColor)
+            cg.setLineWidth(1.0 / zoom)
+            cg.strokeEllipse(in: rect)
+            cg.setStrokeColor(NSColor.systemCyan.cgColor)
+            cg.setLineWidth(1.2 / zoom)
+        }
+        cg.restoreGState()
+    }
+
+    private func hitTestBezierHandle(at point: CGPoint, in layer: CanvasLayer, anchorIndex i: Int) -> (anchorIndex: Int, isOut: Bool)? {
+        let (inPt, outPt) = bezierHandlePositions(for: layer, anchorIndex: i)
+        let tol: CGFloat = 11 / zoom
+        if let outPt, hypot(point.x - outPt.x, point.y - outPt.y) <= tol {
+            return (i, true)
+        }
+        if let inPt, hypot(point.x - inPt.x, point.y - inPt.y) <= tol {
+            return (i, false)
+        }
+        return nil
+    }
+
+    private func boundingRect(for points: [CGPoint]) -> CGRect {
+        guard let first = points.first else { return .zero }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for p in points.dropFirst() {
+            minX = min(minX, p.x)
+            maxX = max(maxX, p.x)
+            minY = min(minY, p.y)
+            maxY = max(maxY, p.y)
+        }
+        return CGRect(x: minX, y: minY, width: max(8, maxX - minX), height: max(8, maxY - minY))
+    }
+
+    private func hitTestAnchorIndex(at point: CGPoint, in layer: CanvasLayer) -> Int? {
+        guard let pts = layer.controlPoints else { return nil }
+        let tol: CGFloat = 14 / zoom
+        for (idx, pt) in pts.enumerated() {
+            if hypot(point.x - pt.x, point.y - pt.y) <= tol {
+                return idx
+            }
+        }
+        return nil
+    }
+
+    private func hitTestEndpointIndex(at point: CGPoint, in layer: CanvasLayer) -> Int? {
+        guard case .shape(let p) = layer.content, p.kind == .line || p.kind == .arrow else { return nil }
+        let s = layer.startPoint ?? CGPoint(x: layer.frame.minX, y: layer.frame.minY)
+        let e = layer.endPoint ?? CGPoint(x: layer.frame.maxX, y: layer.frame.maxY)
+        let tol: CGFloat = 12 / zoom
+        if hypot(point.x - s.x, point.y - s.y) <= tol { return 0 }
+        if hypot(point.x - e.x, point.y - e.y) <= tol { return 1 }
+        return nil
+    }
+
+    private func hitTestLayer(at point: CGPoint) -> CanvasLayer? {
+        for layer in viewModel.document.layers.reversed() {
+            if case .shape(let p) = layer.content {
+                if p.kind == .line || p.kind == .arrow {
+                    let s = layer.startPoint ?? CGPoint(x: layer.frame.minX, y: layer.frame.minY)
+                    let e = layer.endPoint ?? CGPoint(x: layer.frame.maxX, y: layer.frame.maxY)
+                    let tol = max(10 / zoom, CGFloat(p.strokeWidth) * 0.7)
+                    if distanceToSegment(pt: point, a: s, b: e) <= tol {
+                        return layer
+                    }
+                    continue
+                }
+                if p.kind == .curvedArrow, let pts = layer.controlPoints, pts.count >= 2 {
+                    let tol = max(14 / zoom, CGFloat(p.strokeWidth) * 1.1)
+                    if closestCurveSegment(to: point, controlPoints: pts).distance <= tol {
+                        return layer
+                    }
+                    continue
+                }
+            }
+            if layer.frame.insetBy(dx: -6, dy: -6).contains(point) {
+                return layer
+            }
+        }
+        return nil
+    }
+
+    private func hitTestHandle(at point: CGPoint, in layer: CanvasLayer) -> ResizeHandle? {
+        for (handle, rect) in handleRects(for: layer.frame) {
+            if rect.insetBy(dx: -4, dy: -4).contains(point) {
+                return handle
+            }
+        }
+        return nil
+    }
+
+    private var currentCropRect: CGRect {
+        let base = viewModel.cropTargetRect
+        return CGRect(
+            x: base.minX + viewModel.cropLeft,
+            y: base.minY + viewModel.cropTop,
+            width: max(16, base.width - viewModel.cropLeft - viewModel.cropRight),
+            height: max(16, base.height - viewModel.cropTop - viewModel.cropBottom)
+        )
+    }
+
+    private func drawCropOverlay(cg: CGContext) {
+        let base = viewModel.cropTargetRect
+        let crop = currentCropRect
+
+        cg.saveGState()
+        // Darken cropped-out margins
+        cg.setFillColor(NSColor.black.withAlphaComponent(0.5).cgColor)
+        cg.fill(CGRect(x: base.minX, y: base.minY, width: base.width, height: max(0, crop.minY - base.minY))) // top
+        cg.fill(CGRect(x: base.minX, y: crop.maxY, width: base.width, height: max(0, base.maxY - crop.maxY))) // bottom
+        cg.fill(CGRect(x: base.minX, y: crop.minY, width: max(0, crop.minX - base.minX), height: crop.height)) // left
+        cg.fill(CGRect(x: crop.maxX, y: crop.minY, width: max(0, base.maxX - crop.maxX), height: crop.height)) // right
+
+        // Crop border
+        cg.setStrokeColor(NSColor.systemBlue.cgColor)
+        cg.setLineWidth(2 / zoom)
+        cg.stroke(crop)
+
+        // Edge drag bars (top, bottom, left, right)
+        let barThick: CGFloat = 5 / zoom
+        let barLen: CGFloat = min(44 / zoom, min(crop.width, crop.height) * 0.4)
+        cg.setFillColor(NSColor.white.cgColor)
+        let edgeBars: [CGRect] = [
+            CGRect(x: crop.midX - barLen / 2, y: crop.minY - barThick / 2, width: barLen, height: barThick),
+            CGRect(x: crop.midX - barLen / 2, y: crop.maxY - barThick / 2, width: barLen, height: barThick),
+            CGRect(x: crop.minX - barThick / 2, y: crop.midY - barLen / 2, width: barThick, height: barLen),
+            CGRect(x: crop.maxX - barThick / 2, y: crop.midY - barLen / 2, width: barThick, height: barLen)
+        ]
+        for r in edgeBars {
+            cg.fill(r)
+            cg.setStrokeColor(NSColor.systemBlue.cgColor)
+            cg.setLineWidth(1 / zoom)
+            cg.stroke(r)
+        }
+
+        // Corner handles
+        let cs: CGFloat = 10 / zoom
+        let corners = [
+            CGPoint(x: crop.minX, y: crop.minY),
+            CGPoint(x: crop.maxX, y: crop.minY),
+            CGPoint(x: crop.minX, y: crop.maxY),
+            CGPoint(x: crop.maxX, y: crop.maxY)
+        ]
+        for pt in corners {
+            let hr = CGRect(x: pt.x - cs / 2, y: pt.y - cs / 2, width: cs, height: cs)
+            cg.setFillColor(NSColor.white.cgColor)
+            cg.fill(hr)
+            cg.setStrokeColor(NSColor.systemBlue.cgColor)
+            cg.setLineWidth(1.5 / zoom)
+            cg.stroke(hr)
+        }
+        cg.restoreGState()
+    }
+
+    private func hitTestCropEdge(at point: CGPoint) -> CropEdge? {
+        let r = currentCropRect
+        let tol: CGFloat = 12 / zoom
+
+        let nearLeft = abs(point.x - r.minX) <= tol
+        let nearRight = abs(point.x - r.maxX) <= tol
+        let nearTop = abs(point.y - r.minY) <= tol
+        let nearBottom = abs(point.y - r.maxY) <= tol
+
+        if nearLeft && nearTop { return .topLeft }
+        if nearRight && nearTop { return .topRight }
+        if nearLeft && nearBottom { return .bottomLeft }
+        if nearRight && nearBottom { return .bottomRight }
+        if nearTop && point.x >= r.minX - tol && point.x <= r.maxX + tol { return .top }
+        if nearBottom && point.x >= r.minX - tol && point.x <= r.maxX + tol { return .bottom }
+        if nearLeft && point.y >= r.minY - tol && point.y <= r.maxY + tol { return .left }
+        if nearRight && point.y >= r.minY - tol && point.y <= r.maxY + tol { return .right }
+        return nil
+    }
+
+    // MARK: - Mouse Events
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    private func hitTestRotationZone(at point: CGPoint, in layer: CanvasLayer) -> Bool {
+        if case .shape(let p) = layer.content, p.kind == .line || p.kind == .arrow || p.kind == .curvedArrow {
+            return false
+        }
+        let f = layer.frame
+        if f.contains(point) { return false }
+        let corners = [
+            CGPoint(x: f.minX, y: f.minY),
+            CGPoint(x: f.maxX, y: f.minY),
+            CGPoint(x: f.minX, y: f.maxY),
+            CGPoint(x: f.maxX, y: f.maxY)
+        ]
+        let minDist: CGFloat = 6 / zoom
+        let maxDist: CGFloat = 24 / zoom
+        return corners.contains { c in
+            let d = hypot(point.x - c.x, point.y - c.y)
+            return d >= minDist && d <= maxDist
+        }
+    }
+
+    private static let rotationCursor: NSCursor = {
+        let size = NSSize(width: 20, height: 20)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        guard let cg = NSGraphicsContext.current?.cgContext else {
+            image.unlockFocus()
+            return .crosshair
+        }
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let r: CGFloat = 6.2
+        // Curved arc (270 degrees)
+        cg.setLineCap(.round)
+        cg.setLineJoin(.round)
+
+        let drawArc = { (color: CGColor, width: CGFloat) in
+            cg.setStrokeColor(color)
+            cg.setLineWidth(width)
+            cg.addArc(center: center, radius: r, startAngle: .pi * 0.2, endAngle: .pi * 1.65, clockwise: false)
+            cg.strokePath()
+            // Arrowhead at end of arc
+            let endPt = CGPoint(x: center.x + cos(.pi * 0.2) * r, y: center.y + sin(.pi * 0.2) * r)
+            cg.move(to: CGPoint(x: endPt.x - 4.0, y: endPt.y + 0.5))
+            cg.addLine(to: endPt)
+            cg.addLine(to: CGPoint(x: endPt.x + 0.5, y: endPt.y + 4.0))
+            cg.strokePath()
+        }
+        drawArc(NSColor.white.cgColor, 3.4)
+        drawArc(NSColor.black.cgColor, 1.6)
+        image.unlockFocus()
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }()
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = docPoint(from: event)
+        if viewModel.selectedTool == .crop {
+            if let edge = activeCropEdge ?? hitTestCropEdge(at: pt) {
+                cursor(for: edge).set()
+            } else {
+                NSCursor.arrow.set()
+            }
+            return
+        }
+        if viewModel.selectedTool == .select,
+           viewModel.selectedLayerIDs.count == 1,
+           let layer = viewModel.primarySelectedLayer {
+            if hitTestHandle(at: pt, in: layer) != nil {
+                NSCursor.crosshair.set()
+                return
+            }
+            if hitTestRotationZone(at: pt, in: layer) {
+                Self.rotationCursor.set()
+                return
+            }
+            NSCursor.arrow.set()
+        }
+        if viewModel.selectedTool == .curvedArrow && !draftCurvedPoints.isEmpty {
+            hoverDocPoint = pt
+            needsDisplay = true
+        }
+    }
+
+    private func cursor(for edge: CropEdge) -> NSCursor {
+        switch edge {
+        case .left, .right:
+            return .resizeLeftRight
+        case .top, .bottom:
+            return .resizeUpDown
+        case .topLeft, .bottomRight:
+            return Self.diagonalNWSECursor
+        case .topRight, .bottomLeft:
+            return Self.diagonalNESWCursor
+        }
+    }
+
+    private static let diagonalNWSECursor: NSCursor = makeDiagonalCursor(nwToSE: true)
+    private static let diagonalNESWCursor: NSCursor = makeDiagonalCursor(nwToSE: false)
+
+    private static func makeDiagonalCursor(nwToSE: Bool) -> NSCursor {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        guard let cg = NSGraphicsContext.current?.cgContext else {
+            image.unlockFocus()
+            return .crosshair
+        }
+        cg.translateBy(x: size.width / 2, y: size.height / 2)
+        if !nwToSE {
+            cg.scaleBy(x: -1, y: 1)
+        }
+        // In AppKit coords (y up), NW is (-x, +y) and SE is (+x, -y)
+        let path = CGMutablePath()
+        // Double-headed arrow polygon
+        path.move(to: CGPoint(x: -6, y: 6))
+        path.addLine(to: CGPoint(x: -1.5, y: 6))
+        path.addLine(to: CGPoint(x: -3.2, y: 4.3))
+        path.addLine(to: CGPoint(x: 4.3, y: -3.2))
+        path.addLine(to: CGPoint(x: 6, y: -1.5))
+        path.addLine(to: CGPoint(x: 6, y: -6))
+        path.addLine(to: CGPoint(x: 1.5, y: -6))
+        path.addLine(to: CGPoint(x: 3.2, y: -4.3))
+        path.addLine(to: CGPoint(x: -4.3, y: 3.2))
+        path.addLine(to: CGPoint(x: -6, y: 1.5))
+        path.closeSubpath()
+
+        cg.addPath(path)
+        cg.setStrokeColor(NSColor.white.cgColor)
+        cg.setLineWidth(2.2)
+        cg.setLineJoin(.round)
+        cg.strokePath()
+
+        cg.addPath(path)
+        cg.setFillColor(NSColor.black.cgColor)
+        cg.fillPath()
+
+        image.unlockFocus()
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let pt = docPoint(from: event)
+        dragStart = pt
+        dragCurrent = pt
+        pushedUndoForDrag = false
+        activeResizeHandle = nil
+        activeAnchorIndex = nil
+        activeBezierHandle = nil
+        activeEndpointIndex = nil
+        isRotatingSelection = false
+        isDraggingSelection = false
+        isCreatingLayer = false
+        isMarqueeSelecting = false
+
+        let tool = viewModel.selectedTool
+
+        if tool == .hand || isSpacePressed {
+            isPanning = true
+            panStartScreenPoint = event.locationInWindow
+            panStartOrigin = enclosingScrollView?.contentView.bounds.origin
+            NSCursor.closedHand.push()
+            return
+        }
+
+        if tool == .crop {
+            activeCropEdge = hitTestCropEdge(at: pt)
+            initialCropInsets = (viewModel.cropTop, viewModel.cropBottom, viewModel.cropLeft, viewModel.cropRight)
+            return
+        }
+
+        if tool == .stamp {
+            placeStamp(at: pt)
+            return
+        }
+
+        if tool == .customIcon {
+            placeCustomIcon(at: pt)
+            return
+        }
+
+        if tool == .text {
+            placeText(at: pt)
+            return
+        }
+
+        if tool == .select {
+            // Handle Photoshop-style curved arrow pen edit modes when a single curved arrow is selected
+            if viewModel.selectedLayerIDs.count == 1,
+               let layer = viewModel.primarySelectedLayer,
+               case .shape(let p) = layer.content,
+               p.kind == .curvedArrow {
+                if viewModel.curvedArrowEditMode == .deleteAnchor {
+                    if let anchorIdx = hitTestAnchorIndex(at: pt, in: layer) {
+                        contextMenuAnchorIndex = anchorIdx
+                        deleteCurvedAnchor()
+                        return
+                    }
+                } else if viewModel.curvedArrowEditMode == .addAnchor {
+                    if hitTestAnchorIndex(at: pt, in: layer) == nil,
+                       hitTestLayer(at: pt)?.id == layer.id {
+                        contextMenuDocPoint = pt
+                        addCurvedAnchor()
+                        if let newIdx = hitTestAnchorIndex(at: pt, in: viewModel.primarySelectedLayer ?? layer) {
+                            activeAnchorIndex = newIdx
+                        }
+                        return
+                    }
+                }
+            }
+
+            // Check line / arrow endpoint handle dragging first
+            if viewModel.selectedLayerIDs.count == 1,
+               let layer = viewModel.primarySelectedLayer,
+               let endIdx = hitTestEndpointIndex(at: pt, in: layer) {
+                activeEndpointIndex = endIdx
+                viewModel.pushUndoSnapshot()
+                pushedUndoForDrag = true
+                return
+            }
+
+            // Check Bezier curvature handle dragging on currently selected anchor first
+            if viewModel.selectedLayerIDs.count == 1,
+               let layer = viewModel.primarySelectedLayer,
+               case .shape(let p) = layer.content,
+               p.kind == .curvedArrow,
+               let selIdx = selectedAnchorIndex,
+               let hitHandle = hitTestBezierHandle(at: pt, in: layer, anchorIndex: selIdx) {
+                activeBezierHandle = hitHandle
+                viewModel.pushUndoSnapshot()
+                pushedUndoForDrag = true
+                return
+            }
+
+            // Check curved arrow anchor handle dragging first
+            if viewModel.selectedLayerIDs.count == 1,
+               let layer = viewModel.primarySelectedLayer,
+               let anchorIdx = hitTestAnchorIndex(at: pt, in: layer) {
+                selectedAnchorIndex = anchorIdx
+                activeAnchorIndex = anchorIdx
+                viewModel.pushUndoSnapshot()
+                pushedUndoForDrag = true
+                needsDisplay = true
+                return
+            }
+
+            // Check resize handle on single selected layer
+            if viewModel.selectedLayerIDs.count == 1,
+               let layer = viewModel.primarySelectedLayer,
+               let handle = hitTestHandle(at: pt, in: layer) {
+                activeResizeHandle = handle
+                initialLayerFrames = [layer.id: layer.frame]
+                if let sp = layer.startPoint, let ep = layer.endPoint {
+                    initialLinePoints = [layer.id: (sp, ep)]
+                }
+                return
+            }
+
+            // Check corner-outer rotation zone on single selected layer
+            if viewModel.selectedLayerIDs.count == 1,
+               let layer = viewModel.primarySelectedLayer,
+               hitTestRotationZone(at: pt, in: layer) {
+                isRotatingSelection = true
+                let center = CGPoint(x: layer.frame.midX, y: layer.frame.midY)
+                rotationStartAngle = Double(atan2(pt.y - center.y, pt.x - center.x) * 180.0 / .pi)
+                rotationInitialValue = layer.rotation
+                viewModel.pushUndoSnapshot()
+                pushedUndoForDrag = true
+                Self.rotationCursor.set()
+                return
+            }
+
+            if let hit = hitTestLayer(at: pt) {
+                // Double-clicking on a curved arrow shaft inserts a new middle anchor immediately
+                if event.clickCount == 2,
+                   case .shape(let p) = hit.content,
+                   p.kind == .curvedArrow,
+                   hitTestAnchorIndex(at: pt, in: hit) == nil {
+                    viewModel.selectedLayerIDs = [hit.id]
+                    contextMenuDocPoint = pt
+                    addCurvedAnchor()
+                    return
+                }
+                if event.modifierFlags.contains(.shift) {
+                    if viewModel.selectedLayerIDs.contains(hit.id) {
+                        viewModel.selectedLayerIDs.remove(hit.id)
+                    } else {
+                        viewModel.selectedLayerIDs.insert(hit.id)
+                    }
+                } else if !viewModel.selectedLayerIDs.contains(hit.id) {
+                    viewModel.selectedLayerIDs = [hit.id]
+                }
+                isDraggingSelection = true
+                initialLayerFrames = [:]
+                initialLinePoints = [:]
+                initialControlPoints = [:]
+                for id in viewModel.selectedLayerIDs {
+                    if let l = viewModel.document.layers.first(where: { $0.id == id }) {
+                        initialLayerFrames[id] = l.frame
+                        if let sp = l.startPoint, let ep = l.endPoint {
+                            initialLinePoints[id] = (sp, ep)
+                        }
+                        if let pts = l.controlPoints {
+                            initialControlPoints[id] = pts
+                        }
+                    }
+                }
+            } else {
+                selectedAnchorIndex = nil
+                if !event.modifierFlags.contains(.shift) {
+                    viewModel.selectedLayerIDs.removeAll()
+                }
+                isMarqueeSelecting = true
+            }
+            needsDisplay = true
+        } else {
+            // Shape or Mosaic creation
+            isCreatingLayer = true
+            needsDisplay = true
+        }
+    }
+
+    private func constrainedPoint(from start: CGPoint, to current: CGPoint, tool: ToolKind, shift: Bool) -> CGPoint {
+        guard shift else { return current }
+        let dx = current.x - start.x
+        let dy = current.y - start.y
+        if tool == .line || tool == .arrow || tool == .curvedArrow {
+            // Snap strictly to horizontal or vertical
+            if abs(dx) >= abs(dy) {
+                return CGPoint(x: current.x, y: start.y)
+            } else {
+                return CGPoint(x: start.x, y: current.y)
+            }
+        } else {
+            // Square / circle / uniform aspect ratio for all other shapes
+            let side = max(abs(dx), abs(dy))
+            let sx: CGFloat = dx >= 0 ? 1 : -1
+            let sy: CGFloat = dy >= 0 ? 1 : -1
+            return CGPoint(x: start.x + sx * side, y: start.y + sy * side)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if isPanning,
+           let startScreen = panStartScreenPoint,
+           let startOrigin = panStartOrigin,
+           let scrollView = enclosingScrollView {
+            let currentScreen = event.locationInWindow
+            let dx = currentScreen.x - startScreen.x
+            let dy = currentScreen.y - startScreen.y
+            let newOrigin = NSPoint(x: startOrigin.x - dx, y: startOrigin.y + dy)
+            scrollView.contentView.scroll(to: newOrigin)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            return
+        }
+
+        guard let start = dragStart else { return }
+        let rawCurrent = docPoint(from: event)
+        let isShift = event.modifierFlags.contains(.shift)
+        let current = isCreatingLayer
+            ? constrainedPoint(from: start, to: rawCurrent, tool: viewModel.selectedTool, shift: isShift)
+            : rawCurrent
+        dragCurrent = current
+        let dx = current.x - start.x
+        let dy = current.y - start.y
+
+        if let edge = activeCropEdge {
+            let targetSize = viewModel.cropTargetRect.size
+            let contentW = targetSize.width
+            let contentH = targetSize.height
+            let minSize: CGFloat = 16
+
+            switch edge {
+            case .top:
+                viewModel.cropTop = max(0, min(contentH - initialCropInsets.bottom - minSize, initialCropInsets.top + dy))
+            case .bottom:
+                viewModel.cropBottom = max(0, min(contentH - initialCropInsets.top - minSize, initialCropInsets.bottom - dy))
+            case .left:
+                viewModel.cropLeft = max(0, min(contentW - initialCropInsets.right - minSize, initialCropInsets.left + dx))
+            case .right:
+                viewModel.cropRight = max(0, min(contentW - initialCropInsets.left - minSize, initialCropInsets.right - dx))
+            case .topLeft:
+                viewModel.cropTop = max(0, min(contentH - initialCropInsets.bottom - minSize, initialCropInsets.top + dy))
+                viewModel.cropLeft = max(0, min(contentW - initialCropInsets.right - minSize, initialCropInsets.left + dx))
+            case .topRight:
+                viewModel.cropTop = max(0, min(contentH - initialCropInsets.bottom - minSize, initialCropInsets.top + dy))
+                viewModel.cropRight = max(0, min(contentW - initialCropInsets.left - minSize, initialCropInsets.right - dx))
+            case .bottomLeft:
+                viewModel.cropBottom = max(0, min(contentH - initialCropInsets.top - minSize, initialCropInsets.bottom - dy))
+                viewModel.cropLeft = max(0, min(contentW - initialCropInsets.right - minSize, initialCropInsets.left + dx))
+            case .bottomRight:
+                viewModel.cropBottom = max(0, min(contentH - initialCropInsets.top - minSize, initialCropInsets.bottom - dy))
+                viewModel.cropRight = max(0, min(contentW - initialCropInsets.left - minSize, initialCropInsets.right - dx))
+            }
+            needsDisplay = true
+            return
+        }
+
+        if isRotatingSelection,
+           viewModel.selectedLayerIDs.count == 1,
+           let id = viewModel.selectedLayerIDs.first,
+           let layer = viewModel.primarySelectedLayer {
+            let center = CGPoint(x: layer.frame.midX, y: layer.frame.midY)
+            let currentAngle = Double(atan2(rawCurrent.y - center.y, rawCurrent.x - center.x) * 180.0 / .pi)
+            var newRotation = rotationInitialValue + (currentAngle - rotationStartAngle)
+            // Normalize into [-180, 180]
+            while newRotation > 180 { newRotation -= 360 }
+            while newRotation < -180 { newRotation += 360 }
+            if isShift {
+                // Snap to 0, 45, 90, 135, 180 (and negative equivalents)
+                newRotation = (newRotation / 45.0).rounded() * 45.0
+                if newRotation == -180 { newRotation = 180 }
+            }
+            viewModel.updateLayer(id: id) { $0.rotation = newRotation }
+            needsDisplay = true
+            return
+        }
+
+        if let endIdx = activeEndpointIndex,
+           viewModel.selectedLayerIDs.count == 1,
+           let id = viewModel.selectedLayerIDs.first {
+            viewModel.updateLayer(id: id) { layer in
+                var s = layer.startPoint ?? CGPoint(x: layer.frame.minX, y: layer.frame.minY)
+                var e = layer.endPoint ?? CGPoint(x: layer.frame.maxX, y: layer.frame.maxY)
+                if endIdx == 0 {
+                    s = constrainedPoint(from: e, to: rawCurrent, tool: .line, shift: isShift)
+                } else {
+                    e = constrainedPoint(from: s, to: rawCurrent, tool: .line, shift: isShift)
+                }
+                layer.startPoint = s
+                layer.endPoint = e
+                layer.frame = CGRect(
+                    x: min(s.x, e.x),
+                    y: min(s.y, e.y),
+                    width: max(8, abs(e.x - s.x)),
+                    height: max(8, abs(e.y - s.y))
+                ).insetBy(dx: -12, dy: -12)
+            }
+            needsDisplay = true
+            return
+        }
+
+        if let bh = activeBezierHandle,
+           viewModel.selectedLayerIDs.count == 1,
+           let id = viewModel.selectedLayerIDs.first {
+            let breakMirror = event.modifierFlags.contains(.option)
+            viewModel.updateLayer(id: id) { layer in
+                guard let pts = layer.controlPoints, bh.anchorIndex < pts.count else { return }
+                var handles = layer.handleOffsets ?? Array(repeating: .auto, count: pts.count)
+                while handles.count < pts.count { handles.append(.auto) }
+
+                let anchor = pts[bh.anchorIndex]
+                let offset = CGPoint(x: current.x - anchor.x, y: current.y - anchor.y)
+                if bh.isOut {
+                    handles[bh.anchorIndex].outOffset = offset
+                    handles[bh.anchorIndex].hasCustomOut = true
+                    if !breakMirror && bh.anchorIndex > 0 {
+                        handles[bh.anchorIndex].inOffset = CGPoint(x: -offset.x, y: -offset.y)
+                        handles[bh.anchorIndex].hasCustomIn = true
+                    }
+                } else {
+                    handles[bh.anchorIndex].inOffset = offset
+                    handles[bh.anchorIndex].hasCustomIn = true
+                    if !breakMirror && bh.anchorIndex < pts.count - 1 {
+                        handles[bh.anchorIndex].outOffset = CGPoint(x: -offset.x, y: -offset.y)
+                        handles[bh.anchorIndex].hasCustomOut = true
+                    }
+                }
+                layer.handleOffsets = handles
+            }
+            needsDisplay = true
+            return
+        }
+
+        if let anchorIdx = activeAnchorIndex,
+           viewModel.selectedLayerIDs.count == 1,
+           let id = viewModel.selectedLayerIDs.first {
+            viewModel.updateLayer(id: id) { layer in
+                guard var pts = layer.controlPoints, anchorIdx < pts.count else { return }
+                pts[anchorIdx] = current
+                layer.controlPoints = pts
+                layer.frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
+            }
+            needsDisplay = true
+            return
+        }
+
+        if let handle = activeResizeHandle,
+           viewModel.selectedLayerIDs.count == 1,
+           let id = viewModel.selectedLayerIDs.first,
+           let orig = initialLayerFrames[id] {
+            if !pushedUndoForDrag {
+                viewModel.pushUndoSnapshot()
+                pushedUndoForDrag = true
+            }
+            var newFrame = orig
+            switch handle {
+            case .topLeft:
+                newFrame.origin.x += dx
+                newFrame.origin.y += dy
+                newFrame.size.width -= dx
+                newFrame.size.height -= dy
+            case .topRight:
+                newFrame.origin.y += dy
+                newFrame.size.width += dx
+                newFrame.size.height -= dy
+            case .bottomLeft:
+                newFrame.origin.x += dx
+                newFrame.size.width -= dx
+                newFrame.size.height += dy
+            case .bottomRight:
+                newFrame.size.width += dx
+                newFrame.size.height += dy
+            }
+            if newFrame.width < 12 { newFrame.size.width = 12 }
+            if newFrame.height < 12 { newFrame.size.height = 12 }
+            viewModel.updateLayer(id: id) { $0.frame = newFrame }
+            needsDisplay = true
+            return
+        }
+
+        if isDraggingSelection {
+            if !pushedUndoForDrag {
+                viewModel.pushUndoSnapshot()
+                pushedUndoForDrag = true
+            }
+            for (id, orig) in initialLayerFrames {
+                viewModel.updateLayer(id: id) { layer in
+                    layer.frame = orig.offsetBy(dx: dx, dy: dy)
+                    if let pts = initialLinePoints[id] {
+                        layer.startPoint = CGPoint(x: pts.0.x + dx, y: pts.0.y + dy)
+                        layer.endPoint = CGPoint(x: pts.1.x + dx, y: pts.1.y + dy)
+                    }
+                    if let cpts = initialControlPoints[id] {
+                        layer.controlPoints = cpts.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+                    }
+                }
+            }
+            needsDisplay = true
+            return
+        }
+
+        if isCreatingLayer || isMarqueeSelecting {
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if isPanning {
+            isPanning = false
+            panStartScreenPoint = nil
+            panStartOrigin = nil
+            NSCursor.pop()
+            return
+        }
+
+        if activeCropEdge != nil {
+            activeCropEdge = nil
+            needsDisplay = true
+            return
+        }
+
+        defer {
+            dragStart = nil
+            dragCurrent = nil
+            activeResizeHandle = nil
+            activeAnchorIndex = nil
+            activeBezierHandle = nil
+            activeEndpointIndex = nil
+            isRotatingSelection = false
+            isDraggingSelection = false
+            isCreatingLayer = false
+            isMarqueeSelecting = false
+            needsDisplay = true
+        }
+
+        guard let start = dragStart else { return }
+        let rawEnd = docPoint(from: event)
+        let end = isCreatingLayer
+            ? constrainedPoint(from: start, to: rawEnd, tool: viewModel.selectedTool, shift: event.modifierFlags.contains(.shift))
+            : rawEnd
+        let rect = CGRect(
+            x: min(start.x, end.x),
+            y: min(start.y, end.y),
+            width: abs(end.x - start.x),
+            height: abs(end.y - start.y)
+        )
+
+        if isMarqueeSelecting && rect.width > 4 && rect.height > 4 {
+            let hits = viewModel.document.layers.filter { $0.frame.intersects(rect) }.map(\.id)
+            viewModel.selectedLayerIDs = Set(hits)
+            return
+        }
+
+        if isCreatingLayer {
+            let tool = viewModel.selectedTool
+            if tool == .line || tool == .arrow {
+                guard hypot(end.x - start.x, end.y - start.y) > 8 else { return }
+                let shapeKind: ShapeKind = tool == .line ? .line : .arrow
+                var props = ShapeProperties.default(kind: shapeKind)
+                props.strokeColor = viewModel.activeShapeColor
+                props.strokeWidth = viewModel.activeShapeWidth
+                let bounds = rect.insetBy(dx: -12, dy: -12)
+                let layer = CanvasLayer(frame: bounds, startPoint: start, endPoint: end, content: .shape(props))
+                viewModel.addLayer(layer)
+            } else if tool == .curvedArrow {
+                guard hypot(end.x - start.x, end.y - start.y) > 8 else { return }
+                var props = ShapeProperties.default(kind: .curvedArrow)
+                props.strokeColor = viewModel.activeShapeColor
+                props.strokeWidth = viewModel.activeShapeWidth
+                let pts = [start, end]
+                let frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
+                let layer = CanvasLayer(frame: frame, controlPoints: pts, content: .shape(props))
+                viewModel.addLayer(layer)
+            } else if tool == .rectangle || tool == .ellipse {
+                guard rect.width > 8 && rect.height > 8 else { return }
+                let shapeKind: ShapeKind = tool == .rectangle ? .rectangle : .ellipse
+                var props = ShapeProperties.default(kind: shapeKind)
+                props.strokeColor = viewModel.activeShapeColor
+                props.strokeWidth = viewModel.activeShapeWidth
+                let layer = CanvasLayer(frame: rect, content: .shape(props))
+                viewModel.addLayer(layer)
+            } else if tool == .mosaic {
+                guard rect.width > 8 && rect.height > 8 else { return }
+                let props = MosaicProperties(
+                    mode: viewModel.activeMosaicMode,
+                    intensity: viewModel.activeMosaicIntensity,
+                    isEllipse: false
+                )
+                let layer = CanvasLayer(frame: rect, content: .mosaic(props))
+                viewModel.addLayer(layer)
+            }
+        }
+    }
+
+    private func placeStamp(at point: CGPoint) {
+        let size: CGFloat = 44
+        let frame = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
+        var props = StampProperties.default
+        props.kind = viewModel.activeStampKind
+        props.number = viewModel.nextStampNumber
+        props.color = viewModel.activeStampColor
+        let layer = CanvasLayer(frame: frame, content: .stamp(props))
+        viewModel.addLayer(layer)
+        if props.kind == .circleNumber || props.kind == .squareNumber {
+            viewModel.nextStampNumber += 1
+        }
+        needsDisplay = true
+    }
+
+    private func placeCustomIcon(at point: CGPoint) {
+        guard let iconID = viewModel.activeCustomIconID ?? viewModel.iconStore.items.first?.id else {
+            viewModel.showStatus("먼저 사용자 아이콘(SVG/PNG)을 등록해 주세요.")
+            return
+        }
+        let size: CGFloat = 64
+        let frame = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
+        let props = CustomIconProperties(
+            iconID: iconID,
+            tintEnabled: false,
+            tintColor: .red,
+            shadow: .none
+        )
+        let layer = CanvasLayer(frame: frame, content: .customIcon(props))
+        viewModel.addLayer(layer)
+        viewModel.selectedTool = .select
+        needsDisplay = true
+    }
+
+    private func placeText(at point: CGPoint) {
+        let props = TextProperties.default
+        let frame = CanvasRenderer.idealTextFrame(for: props, centeredAt: point)
+        let layer = CanvasLayer(frame: frame, content: .text(props))
+        viewModel.addLayer(layer)
+        viewModel.selectedTool = .select
+        needsDisplay = true
+    }
+
+    // MARK: - Context Menu (Arrange / Duplicate / Delete)
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let pt = docPoint(from: event)
+        if let hit = hitTestLayer(at: pt) {
+            if !viewModel.selectedLayerIDs.contains(hit.id) {
+                viewModel.selectedLayerIDs = [hit.id]
+                needsDisplay = true
+            }
+        }
+        guard !viewModel.selectedLayerIDs.isEmpty else { return nil }
+
+        let menu = NSMenu()
+        contextMenuDocPoint = pt
+        contextMenuAnchorIndex = nil
+        if viewModel.selectedLayerIDs.count == 1,
+           let layer = viewModel.primarySelectedLayer,
+           case .shape(let p) = layer.content,
+           p.kind == .curvedArrow,
+           let pts = layer.controlPoints {
+            if let anchorIdx = hitTestAnchorIndex(at: pt, in: layer), pts.count > 2 {
+                contextMenuAnchorIndex = anchorIdx
+                menu.addItem(withTitle: "앵커 삭제", action: #selector(deleteCurvedAnchor), keyEquivalent: "")
+            } else {
+                menu.addItem(withTitle: "여기에 앵커 추가", action: #selector(addCurvedAnchor), keyEquivalent: "")
+            }
+            menu.addItem(.separator())
+        }
+        menu.addItem(withTitle: "맨 앞으로 가져오기", action: #selector(bringToFront), keyEquivalent: "")
+        menu.addItem(withTitle: "앞으로 가져오기", action: #selector(bringForward), keyEquivalent: "")
+        menu.addItem(withTitle: "뒤로 보내기", action: #selector(sendBackward), keyEquivalent: "")
+        menu.addItem(withTitle: "맨 뒤로 보내기", action: #selector(sendToBack), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "복제", action: #selector(duplicateItem), keyEquivalent: "d")
+        menu.addItem(withTitle: "삭제", action: #selector(deleteItem), keyEquivalent: "")
+        menu.items.forEach { $0.target = self }
+        return menu
+    }
+
+    private func finishCurvedArrow() {
+        guard draftCurvedPoints.count >= 2 else {
+            draftCurvedPoints.removeAll()
+            hoverDocPoint = nil
+            needsDisplay = true
+            return
+        }
+        var props = ShapeProperties.default(kind: .curvedArrow)
+        props.strokeColor = viewModel.activeShapeColor
+        props.strokeWidth = viewModel.activeShapeWidth
+        let frame = boundingRect(for: draftCurvedPoints).insetBy(dx: -16, dy: -16)
+        let layer = CanvasLayer(frame: frame, controlPoints: draftCurvedPoints, content: .shape(props))
+        viewModel.addLayer(layer)
+        draftCurvedPoints.removeAll()
+        hoverDocPoint = nil
+        needsDisplay = true
+    }
+
+    @objc private func addCurvedAnchor() {
+        guard let id = viewModel.selectedLayerIDs.first,
+              let pt = contextMenuDocPoint else { return }
+        viewModel.pushUndoSnapshot()
+        viewModel.updateLayer(id: id) { layer in
+            guard var pts = layer.controlPoints, pts.count >= 2 else { return }
+            let hit = closestCurveSegment(to: pt, controlPoints: pts)
+            let insertIdx = min(pts.count - 1, max(1, hit.segmentIndex + 1))
+            pts.insert(pt, at: insertIdx)
+            var handles = layer.handleOffsets ?? Array(repeating: .auto, count: pts.count - 1)
+            while handles.count < pts.count - 1 { handles.append(.auto) }
+            handles.insert(.auto, at: insertIdx)
+            layer.controlPoints = pts
+            layer.handleOffsets = handles
+            selectedAnchorIndex = insertIdx
+            layer.frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
+        }
+        needsDisplay = true
+    }
+
+    private func closestCurveSegment(to pt: CGPoint, controlPoints pts: [CGPoint]) -> (segmentIndex: Int, distance: CGFloat) {
+        var bestSeg = 0
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        let samplesPerSeg = 16
+
+        for i in 0..<(pts.count - 1) {
+            let p0 = i > 0 ? pts[i - 1] : pts[i]
+            let p1 = pts[i]
+            let p2 = pts[i + 1]
+            let p3 = (i + 2 < pts.count) ? pts[i + 2] : p2
+
+            let cp1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6.0, y: p1.y + (p2.y - p0.y) / 6.0)
+            let cp2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6.0, y: p2.y - (p3.y - p1.y) / 6.0)
+
+            var prev = p1
+            for step in 1...samplesPerSeg {
+                let t = CGFloat(step) / CGFloat(samplesPerSeg)
+                let mt = 1 - t
+                let x = mt*mt*mt*p1.x + 3*mt*mt*t*cp1.x + 3*mt*t*t*cp2.x + t*t*t*p2.x
+                let y = mt*mt*mt*p1.y + 3*mt*mt*t*cp1.y + 3*mt*t*t*cp2.y + t*t*t*p2.y
+                let curr = CGPoint(x: x, y: y)
+                let d = distanceToSegment(pt: pt, a: prev, b: curr)
+                if d < bestDist {
+                    bestDist = d
+                    bestSeg = i
+                }
+                prev = curr
+            }
+        }
+        return (bestSeg, bestDist)
+    }
+
+    @objc private func deleteCurvedAnchor() {
+        guard let id = viewModel.selectedLayerIDs.first,
+              let idx = contextMenuAnchorIndex else { return }
+        viewModel.pushUndoSnapshot()
+        viewModel.updateLayer(id: id) { layer in
+            guard var pts = layer.controlPoints, pts.count > 2, idx < pts.count else { return }
+            pts.remove(at: idx)
+            if var handles = layer.handleOffsets, idx < handles.count {
+                handles.remove(at: idx)
+                layer.handleOffsets = handles
+            }
+            selectedAnchorIndex = nil
+            layer.controlPoints = pts
+            layer.frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
+        }
+        needsDisplay = true
+    }
+
+    private func distanceToSegment(pt: CGPoint, a: CGPoint, b: CGPoint) -> CGFloat {
+        let abx = b.x - a.x, aby = b.y - a.y
+        let abLen2 = abx * abx + aby * aby
+        guard abLen2 > 0 else { return hypot(pt.x - a.x, pt.y - a.y) }
+        let t = max(0, min(1, ((pt.x - a.x) * abx + (pt.y - a.y) * aby) / abLen2))
+        let proj = CGPoint(x: a.x + t * abx, y: a.y + t * aby)
+        return hypot(pt.x - proj.x, pt.y - proj.y)
+    }
+
+    @objc private func bringToFront() { viewModel.arrangeSelected(.bringToFront); needsDisplay = true }
+    @objc private func bringForward() { viewModel.arrangeSelected(.bringForward); needsDisplay = true }
+    @objc private func sendBackward() { viewModel.arrangeSelected(.sendBackward); needsDisplay = true }
+    @objc private func sendToBack() { viewModel.arrangeSelected(.sendToBack); needsDisplay = true }
+    @objc private func duplicateItem() { viewModel.duplicateSelectedLayers(); needsDisplay = true }
+    @objc private func deleteItem() { viewModel.deleteSelectedLayers(); needsDisplay = true }
+
+    // MARK: - Keyboard Nudge & Delete
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.option) {
+            let delta = event.scrollingDeltaY
+            if abs(delta) > 0.01 {
+                let factor: CGFloat = delta > 0 ? 1.1 : 0.9
+                viewModel.zoom = min(4.0, max(0.2, viewModel.zoom * factor))
+            }
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if viewModel.selectedTool == .curvedArrow {
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+                finishCurvedArrow()
+                return
+            } else if event.keyCode == 53 { // ESC
+                draftCurvedPoints.removeAll()
+                hoverDocPoint = nil
+                viewModel.selectedTool = .select
+                needsDisplay = true
+                return
+            }
+        }
+        if viewModel.selectedTool == .crop {
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+                viewModel.applyCrop()
+                return
+            } else if event.keyCode == 53 { // ESC
+                viewModel.cancelCrop()
+                return
+            }
+        }
+        if event.keyCode == 49 { // Space
+            if !isSpacePressed {
+                isSpacePressed = true
+                NSCursor.openHand.push()
+            }
+            return
+        }
+        if let chars = event.charactersIgnoringModifiers {
+            if chars == "-" {
+                viewModel.zoom = max(0.2, viewModel.zoom - 0.15)
+                return
+            } else if chars == "=" || chars == "+" {
+                viewModel.zoom = min(4.0, viewModel.zoom + 0.15)
+                return
+            }
+        }
+        let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
+        switch event.keyCode {
+        case 51, 117: // Delete / Forward Delete
+            viewModel.deleteSelectedLayers()
+        case 123: nudge(dx: -step, dy: 0)
+        case 124: nudge(dx: step, dy: 0)
+        case 125: nudge(dx: 0, dy: step)
+        case 126: nudge(dx: 0, dy: -step)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 49 && isSpacePressed { // Space
+            isSpacePressed = false
+            if !isPanning {
+                NSCursor.pop()
+            }
+            return
+        }
+        super.keyUp(with: event)
+    }
+
+    private func nudge(dx: CGFloat, dy: CGFloat) {
+        guard !viewModel.selectedLayerIDs.isEmpty else { return }
+        viewModel.pushUndoSnapshot()
+        for id in viewModel.selectedLayerIDs {
+            viewModel.updateLayer(id: id) { layer in
+                layer.frame = layer.frame.offsetBy(dx: dx, dy: dy)
+                if let sp = layer.startPoint { layer.startPoint = CGPoint(x: sp.x + dx, y: sp.y + dy) }
+                if let ep = layer.endPoint { layer.endPoint = CGPoint(x: ep.x + dx, y: ep.y + dy) }
+                if let pts = layer.controlPoints { layer.controlPoints = pts.map { CGPoint(x: $0.x + dx, y: $0.y + dy) } }
+            }
+        }
+        needsDisplay = true
+    }
+}
+
+/// Custom NSClipView that keeps the document view centered both horizontally and vertically
+/// and draws the selected background (white or dark transparency checkerboard) across the entire viewport.
+private final class CenteredClipView: NSClipView {
+    var backgroundMode: CanvasBackgroundMode = .white {
+        didSet {
+            backgroundColor = backgroundMode == .white ? .white : NSColor(srgbRed: 0.16, green: 0.16, blue: 0.17, alpha: 1.0)
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let cg = NSGraphicsContext.current?.cgContext else {
+            super.draw(dirtyRect)
+            return
+        }
+        switch backgroundMode {
+        case .white:
+            cg.setFillColor(NSColor.white.cgColor)
+            cg.fill(dirtyRect)
+        case .darkTransparent:
+            let cell: CGFloat = 12
+            let darkA = NSColor(srgbRed: 0.16, green: 0.16, blue: 0.17, alpha: 1.0).cgColor
+            let darkB = NSColor(srgbRed: 0.22, green: 0.22, blue: 0.24, alpha: 1.0).cgColor
+            cg.setFillColor(darkA)
+            cg.fill(dirtyRect)
+            cg.setFillColor(darkB)
+            let startCol = Int(floor(dirtyRect.minX / cell))
+            let endCol = Int(ceil(dirtyRect.maxX / cell))
+            let startRow = Int(floor(dirtyRect.minY / cell))
+            let endRow = Int(ceil(dirtyRect.maxY / cell))
+            for r in startRow...endRow {
+                for c in startCol...endCol where (r + c) & 1 == 1 {
+                    cg.fill(CGRect(x: CGFloat(c) * cell, y: CGFloat(r) * cell, width: cell, height: cell))
+                }
+            }
+        }
+    }
+
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var rect = super.constrainBoundsRect(proposedBounds)
+        guard let docView = documentView else { return rect }
+        let docFrame = docView.frame
+
+        if docFrame.width < rect.width {
+            rect.origin.x = (docFrame.width - rect.width) / 2.0
+        }
+        if docFrame.height < rect.height {
+            rect.origin.y = (docFrame.height - rect.height) / 2.0
+        }
+        return rect
+    }
+}
+
+/// Floating Photoshop-style contextual bar shown above a selected curved arrow.
+private struct CurvedArrowFloatingBar: View {
+    @ObservedObject var viewModel: EditorViewModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            modeButton(mode: .move, tooltip: "앵커 선택/이동") {
+                Image(systemName: "cursorarrow")
+                    .font(.system(size: 14, weight: .semibold))
+            }
+            modeButton(mode: .addAnchor, tooltip: "앵커 추가") {
+                AnchorBadgeIcon(isAdd: true)
+                    .frame(width: 22, height: 20)
+            }
+            modeButton(mode: .deleteAnchor, tooltip: "앵커 삭제") {
+                AnchorBadgeIcon(isAdd: false)
+                    .frame(width: 22, height: 20)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.95))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+        .cornerRadius(8)
+        .shadow(color: .black.opacity(0.35), radius: 6, x: 0, y: 2)
+        .fixedSize()
+        .preferredColorScheme(.dark)
+    }
+
+    private func modeButton<Content: View>(
+        mode: CurvedArrowEditMode,
+        tooltip: String,
+        @ViewBuilder icon: () -> Content
+    ) -> some View {
+        Button {
+            viewModel.selectedTool = .select
+            viewModel.curvedArrowEditMode = mode
+        } label: {
+            icon()
+                .frame(width: 32, height: 28)
+                .background(viewModel.curvedArrowEditMode == mode ? Color.accentColor.opacity(0.35) : Color.clear)
+                .cornerRadius(5)
+        }
+        .buttonStyle(.plain)
+        .help(tooltip)
+    }
+}
+
+/// Square anchor node with a crisp '+' or '-' badge at the bottom-right corner.
+private struct AnchorBadgeIcon: View {
+    let isAdd: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            // Line segment passing through the square anchor
+            Rectangle()
+                .fill(Color.primary.opacity(0.75))
+                .frame(width: 18, height: 1.5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .offset(x: 1, y: 6)
+
+            // Square anchor point
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(Color(nsColor: .windowBackgroundColor))
+                .frame(width: 8, height: 8)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .stroke(Color.primary, lineWidth: 1.6)
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .offset(x: 5.5, y: 2.5)
+
+            // Crisp '+' or '-' badge at bottom-right
+            Image(systemName: isAdd ? "plus.circle.fill" : "minus.circle.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(isAdd ? .green : .red)
+                .background(Circle().fill(Color(nsColor: .windowBackgroundColor)).padding(0.5))
+                .offset(x: 2, y: 1)
+        }
+    }
+}

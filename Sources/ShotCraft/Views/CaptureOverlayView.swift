@@ -1,0 +1,285 @@
+import AppKit
+import SwiftUI
+
+final class CaptureOverlayCoordinator {
+    private var windows: [NSWindow] = []
+    private var regionCompletion: ((CGRect?, NSScreen?) -> Void)?
+    private var windowCompletion: ((CapturedWindowInfo?) -> Void)?
+
+    func beginRegionCapture(completion: @escaping (CGRect?, NSScreen?) -> Void) {
+        self.regionCompletion = completion
+        dismissAll()
+
+        for screen in NSScreen.screens {
+            let overlay = RegionOverlayWindow(screen: screen) { [weak self] rect, targetScreen in
+                guard let self else { return }
+                let cb = self.regionCompletion
+                self.regionCompletion = nil
+                self.dismissAll()
+                cb?(rect, targetScreen)
+            }
+            overlay.makeKeyAndOrderFront(nil)
+            windows.append(overlay)
+        }
+        NSCursor.crosshair.push()
+    }
+
+    func beginWindowCapture(windows list: [CapturedWindowInfo], completion: @escaping (CapturedWindowInfo?) -> Void) {
+        self.windowCompletion = completion
+        dismissAll()
+
+        for screen in NSScreen.screens {
+            let overlay = WindowPickerOverlayWindow(screen: screen, windows: list) { [weak self] info in
+                guard let self else { return }
+                let cb = self.windowCompletion
+                self.windowCompletion = nil
+                self.dismissAll()
+                cb?(info)
+            }
+            overlay.makeKeyAndOrderFront(nil)
+            windows.append(overlay)
+        }
+        NSCursor.pointingHand.push()
+    }
+
+    private func dismissAll() {
+        for w in windows {
+            w.orderOut(nil)
+        }
+        windows.removeAll()
+        NSCursor.pop()
+    }
+}
+
+private class OverlayBaseWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    init(screen: NSScreen) {
+        super.init(
+            contentRect: screen.frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        self.level = .screenSaver
+        self.isOpaque = false
+        self.backgroundColor = .clear
+        self.hasShadow = false
+        self.ignoresMouseEvents = false
+        self.acceptsMouseMovedEvents = true
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    }
+}
+
+private final class RegionOverlayWindow: OverlayBaseWindow {
+    init(screen: NSScreen, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
+        super.init(screen: screen)
+        let view = RegionSelectionView(frame: NSRect(origin: .zero, size: screen.frame.size), screen: screen, onFinish: onFinish)
+        self.contentView = view
+    }
+}
+
+private final class RegionSelectionView: NSView {
+    private let screenRef: NSScreen
+    private let onFinish: (CGRect?, NSScreen?) -> Void
+    private var startPoint: CGPoint?
+    private var currentPoint: CGPoint?
+
+    init(frame: NSRect, screen: NSScreen, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
+        self.screenRef = screen
+        self.onFinish = onFinish
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.28).setFill()
+        bounds.fill()
+
+        guard let s = startPoint, let c = currentPoint else {
+            drawHint("드래그하여 영역 지정 · ESC 취소")
+            return
+        }
+
+        let rect = CGRect(
+            x: min(s.x, c.x),
+            y: min(s.y, c.y),
+            width: abs(c.x - s.x),
+            height: abs(c.y - s.y)
+        )
+
+        // Clear selected hole
+        NSGraphicsContext.current?.cgContext.clear(rect)
+
+        // Draw selection border
+        NSColor.systemBlue.setStroke()
+        let path = NSBezierPath(rect: rect)
+        path.lineWidth = 2
+        path.stroke()
+
+        // Size badge
+        let label = "\(Int(rect.width)) × \(Int(rect.height)) px" as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let size = label.size(withAttributes: attrs)
+        let badgeRect = NSRect(x: rect.minX, y: min(bounds.height - size.height - 10, rect.maxY + 8), width: size.width + 14, height: size.height + 6)
+        NSColor.black.withAlphaComponent(0.75).setFill()
+        NSBezierPath(roundedRect: badgeRect, xRadius: 5, yRadius: 5).fill()
+        label.draw(at: NSPoint(x: badgeRect.minX + 7, y: badgeRect.minY + 3), withAttributes: attrs)
+    }
+
+    private func drawHint(_ text: String) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 16, weight: .medium),
+            .foregroundColor: NSColor.white
+        ]
+        let str = text as NSString
+        let size = str.size(withAttributes: attrs)
+        let rect = NSRect(x: bounds.midX - size.width / 2 - 16, y: bounds.midY - size.height / 2 - 10, width: size.width + 32, height: size.height + 20)
+        NSColor.black.withAlphaComponent(0.65).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
+        str.draw(at: NSPoint(x: rect.minX + 16, y: rect.minY + 10), withAttributes: attrs)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        startPoint = p
+        currentPoint = p
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        currentPoint = convert(event.locationInWindow, from: nil)
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let s = startPoint, let c = currentPoint else {
+            onFinish(nil, nil)
+            return
+        }
+        let local = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(c.x - s.x), height: abs(c.y - s.y))
+        guard local.width > 4, local.height > 4 else {
+            onFinish(nil, nil)
+            return
+        }
+
+        // Convert AppKit bottom-left to CoreGraphics top-left global coordinates
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screenRef.frame.height
+        let screenOrigin = screenRef.frame.origin
+        let cgX = screenOrigin.x + local.minX
+        let cgY = primaryHeight - (screenOrigin.y + local.maxY)
+        let globalCG = CGRect(x: cgX, y: cgY, width: local.width, height: local.height)
+        onFinish(globalCG, screenRef)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // ESC
+            onFinish(nil, nil)
+        }
+    }
+}
+
+private final class WindowPickerOverlayWindow: OverlayBaseWindow {
+    init(screen: NSScreen, windows: [CapturedWindowInfo], onFinish: @escaping (CapturedWindowInfo?) -> Void) {
+        super.init(screen: screen)
+        let view = WindowPickerView(frame: NSRect(origin: .zero, size: screen.frame.size), screen: screen, windows: windows, onFinish: onFinish)
+        self.contentView = view
+    }
+}
+
+private final class WindowPickerView: NSView {
+    private let screenRef: NSScreen
+    private let windows: [CapturedWindowInfo]
+    private let onFinish: (CapturedWindowInfo?) -> Void
+    private var hoveredWindow: CapturedWindowInfo?
+
+    init(frame: NSRect, screen: NSScreen, windows: [CapturedWindowInfo], onFinish: @escaping (CapturedWindowInfo?) -> Void) {
+        self.screenRef = screen
+        self.windows = windows
+        self.onFinish = onFinish
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways], owner: self, userInfo: nil))
+    }
+
+    private func convertToLocalRect(_ cgRect: CGRect) -> NSRect {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screenRef.frame.height
+        let appKitY = primaryHeight - cgRect.maxY
+        return NSRect(
+            x: cgRect.minX - screenRef.frame.origin.x,
+            y: appKitY - screenRef.frame.origin.y,
+            width: cgRect.width,
+            height: cgRect.height
+        )
+    }
+
+    private func convertToCGPoint(_ local: NSPoint) -> CGPoint {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screenRef.frame.height
+        let gx = screenRef.frame.origin.x + local.x
+        let gy = primaryHeight - (screenRef.frame.origin.y + local.y)
+        return CGPoint(x: gx, y: gy)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let cgPt = convertToCGPoint(local)
+        hoveredWindow = windows.first { $0.frame.contains(cgPt) }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.18).setFill()
+        bounds.fill()
+
+        if let hovered = hoveredWindow {
+            let localRect = convertToLocalRect(hovered.frame)
+            NSColor.systemBlue.withAlphaComponent(0.18).setFill()
+            let path = NSBezierPath(roundedRect: localRect, xRadius: 10, yRadius: 10)
+            path.fill()
+            NSColor.systemBlue.setStroke()
+            path.lineWidth = 3
+            path.stroke()
+
+            let title = "\(hovered.appName) — \(hovered.title)" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: NSColor.white
+            ]
+            let size = title.size(withAttributes: attrs)
+            let badge = NSRect(x: max(12, localRect.midX - size.width / 2 - 12), y: max(12, localRect.midY - size.height / 2 - 6), width: size.width + 24, height: size.height + 12)
+            NSColor.black.withAlphaComponent(0.75).setFill()
+            NSBezierPath(roundedRect: badge, xRadius: 8, yRadius: 8).fill()
+            title.draw(at: NSPoint(x: badge.minX + 12, y: badge.minY + 6), withAttributes: attrs)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let cgPt = convertToCGPoint(local)
+        let target = hoveredWindow ?? windows.first { $0.frame.contains(cgPt) }
+        onFinish(target)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 {
+            onFinish(nil)
+        }
+    }
+}

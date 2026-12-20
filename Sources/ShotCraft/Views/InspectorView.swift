@@ -1,0 +1,935 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct InspectorView: View {
+    @ObservedObject var viewModel: EditorViewModel
+    @ObservedObject var settings = AppSettings.shared
+    @State private var isWatermarkSettingsExpanded = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if viewModel.selectedTool == .crop {
+                    cropInspectorSection
+                } else if let layer = viewModel.primarySelectedLayer {
+                    selectedLayerHeader(layer)
+                    arrangeAndAlignSection
+                    Divider()
+                    layerSpecificInspector(layer)
+                    Divider()
+                    commonLayerSection(layer)
+                } else {
+                    documentInspectorSection
+                }
+            }
+            .padding(12)
+        }
+        .frame(width: 286)
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private func selectedLayerHeader(_ layer: CanvasLayer) -> some View {
+        HStack {
+            Text(layer.displayName)
+                .font(.headline)
+            Spacer()
+            Button {
+                viewModel.duplicateSelectedLayers()
+            } label: {
+                Image(systemName: "plus.square.on.square")
+            }
+            .buttonStyle(.plain)
+            .help("복제")
+
+            Button {
+                viewModel.deleteSelectedLayers()
+            } label: {
+                Image(systemName: "trash")
+                    .foregroundColor(.red)
+            }
+            .buttonStyle(.plain)
+            .help("삭제")
+        }
+    }
+
+    private var arrangeAndAlignSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("순서 (Arrange)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            HStack(spacing: 4) {
+                arrangeBtn("arrow.up.to.line", "맨 앞으로") { viewModel.arrangeSelected(.bringToFront) }
+                arrangeBtn("arrow.up", "앞으로") { viewModel.arrangeSelected(.bringForward) }
+                arrangeBtn("arrow.down", "뒤로") { viewModel.arrangeSelected(.sendBackward) }
+                arrangeBtn("arrow.down.to.line", "맨 뒤로") { viewModel.arrangeSelected(.sendToBack) }
+            }
+
+            Text("정렬 (Align)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            HStack(spacing: 4) {
+                arrangeBtn("align.horizontal.left", "좌측") { viewModel.alignSelected(.left) }
+                arrangeBtn("align.horizontal.center", "수평 중앙") { viewModel.alignSelected(.centerHorizontal) }
+                arrangeBtn("align.horizontal.right", "우측") { viewModel.alignSelected(.right) }
+                arrangeBtn("align.vertical.top", "상단") { viewModel.alignSelected(.top) }
+                arrangeBtn("align.vertical.center", "수직 중앙") { viewModel.alignSelected(.centerVertical) }
+                arrangeBtn("align.vertical.bottom", "하단") { viewModel.alignSelected(.bottom) }
+            }
+            HStack(spacing: 4) {
+                Button {
+                    viewModel.alignSelected(.distributeHorizontal)
+                } label: {
+                    Label("가로 균등", systemImage: "arrow.left.and.right")
+                        .font(.system(size: 11))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .background(Color.secondary.opacity(0.1))
+                        .cornerRadius(4)
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.selectedLayerIDs.count < 3)
+                .help("선택한 3개 이상 개체의 가로 간격을 균등 배치")
+
+                Button {
+                    viewModel.alignSelected(.distributeVertical)
+                } label: {
+                    Label("세로 균등", systemImage: "arrow.up.and.down")
+                        .font(.system(size: 11))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .background(Color.secondary.opacity(0.1))
+                        .cornerRadius(4)
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.selectedLayerIDs.count < 3)
+                .help("선택한 3개 이상 개체의 세로 간격을 균등 배치")
+            }
+        }
+    }
+
+    private func arrangeBtn(_ systemName: String, _ tooltip: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11))
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .background(Color.secondary.opacity(0.1))
+                .cornerRadius(4)
+        }
+        .buttonStyle(.plain)
+        .help(tooltip)
+    }
+
+    @ViewBuilder
+    private func layerSpecificInspector(_ layer: CanvasLayer) -> some View {
+        switch layer.content {
+        case .shape(let props):
+            shapeInspector(id: layer.id, props: props)
+        case .text(let props):
+            textInspector(id: layer.id, props: props)
+        case .stamp(let props):
+            stampInspector(id: layer.id, props: props)
+        case .customIcon(let props):
+            customIconInspector(id: layer.id, props: props)
+        case .mosaic(let props):
+            mosaicInspector(id: layer.id, props: props)
+        case .image(let img, let border, let shadow):
+            imageLayerInspector(id: layer.id, image: img, border: border, shadow: shadow)
+        }
+    }
+
+    private func shapeInspector(id: UUID, props: ShapeProperties) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("도형 속성")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+
+            colorRow("선 색상", color: props.strokeColor) { c in
+                updateShape(id: id) { $0.strokeColor = c }
+            }
+            sliderRow("선 두께", value: props.strokeWidth, range: 1...24) { v in
+                updateShape(id: id) { $0.strokeWidth = v }
+            }
+            Toggle("점선", isOn: Binding(
+                get: { props.isDashed },
+                set: { val in updateShape(id: id) { $0.isDashed = val } }
+            ))
+            if props.kind == .line || props.kind == .arrow || props.kind == .curvedArrow {
+                Picker("시작 모양", selection: Binding(
+                    get: { props.arrowStartStyle },
+                    set: { v in updateShape(id: id) { $0.arrowStartStyle = v } }
+                )) {
+                    ForEach(ArrowStartStyle.allCases) { st in
+                        Text(st.displayName).tag(st)
+                    }
+                }
+            }
+            if props.kind == .arrow || props.kind == .curvedArrow {
+                Picker("끝 모양", selection: Binding(
+                    get: { props.arrowEndStyle },
+                    set: { v in updateShape(id: id) { $0.arrowEndStyle = v } }
+                )) {
+                    ForEach(ArrowEndStyle.allCases) { st in
+                        Text(st.displayName).tag(st)
+                    }
+                }
+            }
+            if props.kind == .curvedArrow {
+                Text("더블클릭/우클릭: 중간 앵커 추가\n앵커 드래그: 곡선 조절\n앵커 우클릭: 삭제")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            if props.kind == .rectangle || props.kind == .ellipse {
+                Toggle("채우기", isOn: Binding(
+                    get: { props.fillEnabled },
+                    set: { val in updateShape(id: id) { $0.fillEnabled = val } }
+                ))
+                if props.fillEnabled {
+                    colorRow("채우기 색상", color: props.fillColor) { c in
+                        updateShape(id: id) { $0.fillColor = c }
+                    }
+                }
+            }
+            if props.kind == .rectangle {
+                sliderRow("모서리 라운드", value: props.cornerRadius, range: 0...60) { v in
+                    updateShape(id: id) { $0.cornerRadius = v }
+                }
+            }
+            shadowEditor("그림자", shadow: props.shadow) { s in
+                updateShape(id: id) { $0.shadow = s }
+            }
+        }
+    }
+
+    private func textInspector(id: UUID, props: TextProperties) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("텍스트 속성")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+
+            TextEditor(text: Binding(
+                get: { props.text },
+                set: { v in updateText(id: id) { $0.text = v } }
+            ))
+            .frame(height: 54)
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.25)))
+
+            EmbeddedFontPickerButton(selectedFontName: props.fontName) { psName in
+                let isMulti = (EmbeddedFontManager.shared.family(for: psName)?.weights.count ?? 0) > 1
+                updateText(id: id) {
+                    $0.fontName = psName
+                    if isMulti { $0.isBold = false }
+                }
+            }
+
+            if let fam = EmbeddedFontManager.shared.family(for: props.fontName), fam.weights.count > 1 {
+                Picker("굵기", selection: Binding(
+                    get: { props.fontName },
+                    set: { psName in
+                        updateText(id: id) {
+                            $0.fontName = psName
+                            $0.isBold = false
+                        }
+                    }
+                )) {
+                    ForEach(fam.weights) { w in
+                        Text(w.weightLabel).tag(w.postScriptName)
+                    }
+                }
+            }
+
+            sliderRow("크기", value: props.fontSize, range: 10...120) { v in
+                updateText(id: id) { $0.fontSize = v }
+            }
+            HStack {
+                Toggle("굵게", isOn: Binding(get: { props.isBold }, set: { v in updateText(id: id) { $0.isBold = v } }))
+                Toggle("기울임", isOn: Binding(get: { props.isItalic }, set: { v in updateText(id: id) { $0.isItalic = v } }))
+            }
+            Picker("정렬", selection: Binding(
+                get: { props.alignment },
+                set: { v in updateText(id: id) { $0.alignment = v } }
+            )) {
+                ForEach(TextHorizontalAlignment.allCases) { align in
+                    Image(systemName: align.systemImage).tag(align)
+                }
+            }
+            .pickerStyle(.segmented)
+            colorRow("글자 색상", color: props.textColor) { c in
+                updateText(id: id) { $0.textColor = c }
+            }
+
+            Toggle("외곽선(테두리)", isOn: Binding(get: { props.strokeEnabled }, set: { v in updateText(id: id) { $0.strokeEnabled = v } }))
+            if props.strokeEnabled {
+                colorRow("외곽선 색", color: props.strokeColor) { c in updateText(id: id) { $0.strokeColor = c } }
+                sliderRow("외곽선 두께", value: props.strokeWidth, range: 1...10) { v in updateText(id: id) { $0.strokeWidth = v } }
+            }
+
+            Toggle("배경 박스", isOn: Binding(get: { props.backgroundEnabled }, set: { v in updateText(id: id) { $0.backgroundEnabled = v } }))
+            if props.backgroundEnabled {
+                colorRow("박스 색", color: props.backgroundColor) { c in updateText(id: id) { $0.backgroundColor = c } }
+                sliderRow("박스 라운드", value: props.backgroundCornerRadius, range: 0...40) { v in updateText(id: id) { $0.backgroundCornerRadius = v } }
+                sliderRow("여백", value: props.backgroundPadding, range: 0...30) { v in updateText(id: id) { $0.backgroundPadding = v } }
+
+                Toggle("박스 테두리", isOn: Binding(
+                    get: { props.backgroundBorderEnabled },
+                    set: { v in updateText(id: id) { $0.backgroundBorderEnabled = v } }
+                ))
+                if props.backgroundBorderEnabled {
+                    colorRow("테두리 색", color: props.backgroundBorderColor) { c in
+                        updateText(id: id) { $0.backgroundBorderColor = c }
+                    }
+                    sliderRow("테두리 두께", value: props.backgroundBorderWidth, range: 0.5...20) { v in
+                        updateText(id: id) { $0.backgroundBorderWidth = v }
+                    }
+                    sliderRow("테두리 투명도", value: props.backgroundBorderOpacity, range: 0...1) { v in
+                        updateText(id: id) { $0.backgroundBorderOpacity = v }
+                    }
+                }
+            }
+
+            shadowEditor("텍스트 그림자", shadow: props.shadow) { s in
+                updateText(id: id) { $0.shadow = s }
+            }
+        }
+    }
+
+    private func stampInspector(id: UUID, props: StampProperties) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("스탬프 속성")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            if props.kind == .circleNumber || props.kind == .squareNumber {
+                Stepper("숫자: \(props.number)", value: Binding(
+                    get: { props.number },
+                    set: { v in updateStamp(id: id) { $0.number = v } }
+                ), in: 1...99)
+            }
+            colorRow("배경 색", color: props.color) { c in updateStamp(id: id) { $0.color = c } }
+            colorRow("문자 색", color: props.textColor) { c in updateStamp(id: id) { $0.textColor = c } }
+            shadowEditor("그림자", shadow: props.shadow) { s in updateStamp(id: id) { $0.shadow = s } }
+        }
+    }
+
+    private func customIconInspector(id: UUID, props: CustomIconProperties) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("사용자 등록 아이콘")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            Toggle("단색 틴트 적용 (SVG/PNG)", isOn: Binding(
+                get: { props.tintEnabled },
+                set: { v in updateCustomIcon(id: id) { $0.tintEnabled = v } }
+            ))
+            if props.tintEnabled {
+                colorRow("틴트 색상", color: props.tintColor) { c in updateCustomIcon(id: id) { $0.tintColor = c } }
+            }
+            shadowEditor("그림자", shadow: props.shadow) { s in updateCustomIcon(id: id) { $0.shadow = s } }
+        }
+    }
+
+    private func mosaicInspector(id: UUID, props: MosaicProperties) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("모자이크 / 블러")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            Picker("효과", selection: Binding(
+                get: { props.mode },
+                set: { v in updateMosaic(id: id) { $0.mode = v } }
+            )) {
+                ForEach(MosaicMode.allCases, id: \.self) { m in
+                    Text(m.displayName).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+            sliderRow("강도", value: props.intensity, range: 4...45) { v in
+                updateMosaic(id: id) { $0.intensity = v }
+            }
+            Toggle("원형 영역", isOn: Binding(
+                get: { props.isEllipse },
+                set: { v in updateMosaic(id: id) { $0.isEllipse = v } }
+            ))
+        }
+    }
+
+    private func imageLayerInspector(id: UUID, image: NSImage, border: BorderStyle, shadow: ShadowStyle) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("삽입 이미지 속성")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            borderEditor("테두리 & 라운드", border: border) { b in
+                viewModel.updateLayer(id: id) { $0.content = .image(image, border: b, shadow: shadow) }
+            }
+            shadowEditor("그림자", shadow: shadow) { s in
+                viewModel.updateLayer(id: id) { $0.content = .image(image, border: border, shadow: s) }
+            }
+        }
+    }
+
+    private func commonLayerSection(_ layer: CanvasLayer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sliderRow("불투명도", value: layer.opacity, range: 0.1...1.0) { v in
+                viewModel.updateLayer(id: layer.id) { $0.opacity = v }
+            }
+            sliderRow("회전", value: layer.rotation, range: -180...180) { v in
+                viewModel.updateLayer(id: layer.id) { $0.rotation = v }
+            }
+        }
+    }
+
+    // MARK: - Document Level Inspector (When nothing is selected)
+
+    private var cropInspectorSection: some View {
+        let targetSize = viewModel.cropTargetRect.size
+        let w = targetSize.width
+        let h = targetSize.height
+        let newW = max(16, w - viewModel.cropLeft - viewModel.cropRight)
+        let newH = max(16, h - viewModel.cropTop - viewModel.cropBottom)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(viewModel.isCroppingLayer ? "선택 이미지 자르기" : "이미지 자르기 (Crop)")
+                .font(.headline)
+
+            Text("결과 크기: \(Int(newW)) × \(Int(newH)) px")
+                .font(.caption.monospacedDigit())
+                .foregroundColor(.secondary)
+
+            Divider()
+
+            sliderRow("상단 (Top)", value: Double(viewModel.cropTop), range: 0...Double(max(1, h - viewModel.cropBottom - 16))) { v in
+                viewModel.cropTop = CGFloat(v)
+            }
+            sliderRow("하단 (Bottom)", value: Double(viewModel.cropBottom), range: 0...Double(max(1, h - viewModel.cropTop - 16))) { v in
+                viewModel.cropBottom = CGFloat(v)
+            }
+            sliderRow("좌측 (Left)", value: Double(viewModel.cropLeft), range: 0...Double(max(1, w - viewModel.cropRight - 16))) { v in
+                viewModel.cropLeft = CGFloat(v)
+            }
+            sliderRow("우측 (Right)", value: Double(viewModel.cropRight), range: 0...Double(max(1, w - viewModel.cropLeft - 16))) { v in
+                viewModel.cropRight = CGFloat(v)
+            }
+
+            Text("캔버스 테두리·모서리를 직접 드래그해 조절할 수 있습니다.\nEnter: 적용 · ESC: 취소")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+
+            HStack {
+                Button("취소") {
+                    viewModel.cancelCrop()
+                }
+                .frame(maxWidth: .infinity)
+
+                Button("적용") {
+                    viewModel.applyCrop()
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private var documentInspectorSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("캔버스 설정")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("캔버스 배경")
+                    .font(.caption.weight(.medium))
+                Picker("캔버스 배경", selection: $settings.model.canvasBackground) {
+                    ForEach(CanvasBackgroundMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            Divider()
+
+            shadowEditor("창 그림자 (투명도 유지)", shadow: viewModel.document.baseShadow) { s in
+                viewModel.document.baseShadow = s
+                settings.model.defaultWindowShadow = s
+            }
+            Divider()
+            borderEditor("캡처 테두리 & 모서리 라운드", border: viewModel.document.baseBorder) { b in
+                viewModel.document.baseBorder = b
+                settings.model.defaultRegionBorder = b
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("워터마크 표시", isOn: $viewModel.document.showWatermark)
+
+                DisclosureGroup("워터마크 설정", isExpanded: $isWatermarkSettingsExpanded) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("유형", selection: $settings.model.watermark.type) {
+                            ForEach(WatermarkType.allCases) { t in
+                                Text(t.displayName).tag(t)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        if settings.model.watermark.type == .text {
+                            TextField("워터마크 텍스트", text: $settings.model.watermark.text)
+                                .textFieldStyle(.roundedBorder)
+                            sliderRow("글자 크기", value: settings.model.watermark.fontSize, range: 10...72) { v in
+                                settings.model.watermark.fontSize = v
+                            }
+                            colorRow("글자 색", color: settings.model.watermark.textColor) { c in
+                                settings.model.watermark.textColor = c
+                            }
+                        } else {
+                            HStack {
+                                Text(settings.model.watermark.imagePath.isEmpty
+                                     ? "선택된 이미지 없음"
+                                     : (settings.model.watermark.imagePath as NSString).lastPathComponent)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button("이미지 등록...") {
+                                    pickWatermarkImage()
+                                }
+                                .controlSize(.small)
+                            }
+                            sliderRow("이미지 크기", value: settings.model.watermark.imageScale, range: 0.05...0.5) { v in
+                                settings.model.watermark.imageScale = v
+                            }
+                        }
+
+                        sliderRow("투명도", value: settings.model.watermark.opacity, range: 0.1...1.0) { v in
+                            settings.model.watermark.opacity = v
+                        }
+                        Picker("위치", selection: $settings.model.watermark.position) {
+                            Text("좌측 상단").tag(WatermarkPosition.topLeft)
+                            Text("중앙 상단").tag(WatermarkPosition.topCenter)
+                            Text("우측 상단").tag(WatermarkPosition.topRight)
+                            Text("좌측 중앙").tag(WatermarkPosition.middleLeft)
+                            Text("정중앙").tag(WatermarkPosition.center)
+                            Text("우측 중앙").tag(WatermarkPosition.middleRight)
+                            Text("좌측 하단").tag(WatermarkPosition.bottomLeft)
+                            Text("중앙 하단").tag(WatermarkPosition.bottomCenter)
+                            Text("우측 하단").tag(WatermarkPosition.bottomRight)
+                        }
+                        sliderRow("가로 여백 (X)", value: settings.model.watermark.marginX, range: -200...200) { v in
+                            settings.model.watermark.marginX = v
+                        }
+                        sliderRow("세로 여백 (Y)", value: settings.model.watermark.marginY, range: -200...200) { v in
+                            settings.model.watermark.marginY = v
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.caption.weight(.medium))
+            }
+            Divider()
+            Text("PNG 저장 시 투명도가 그대로 유지됩니다.")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    // MARK: - Reusable Controls
+
+    private func sliderRow(_ title: String, value: Double, range: ClosedRange<Double>, onChange: @escaping (Double) -> Void) -> some View {
+        CompactSliderRow(title: title, value: value, range: range, onChange: onChange)
+    }
+
+    private func colorRow(_ title: String, color: CodableColor, onChange: @escaping (CodableColor) -> Void) -> some View {
+        HStack {
+            Text(title).font(.caption)
+            Spacer()
+            ColorPicker("", selection: Binding(
+                get: { color.swiftUIColor },
+                set: { c in onChange(CodableColor(NSColor(c))) }
+            ), supportsOpacity: true)
+            .labelsHidden()
+        }
+    }
+
+    private func shadowEditor(_ title: String, shadow: ShadowStyle, onChange: @escaping (ShadowStyle) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(title, isOn: Binding(
+                get: { shadow.isEnabled },
+                set: { v in var s = shadow; s.isEnabled = v; onChange(s) }
+            ))
+            .font(.caption.weight(.medium))
+
+            if shadow.isEnabled {
+                Picker("형식", selection: Binding(
+                    get: { shadow.mode },
+                    set: { v in
+                        var s = shadow
+                        s.mode = v
+                        onChange(s)
+                    }
+                )) {
+                    ForEach(ShadowMode.allCases) { m in
+                        Text(m.displayName).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                sliderRow("농도", value: shadow.opacity, range: 0...1) { v in var s = shadow; s.opacity = v; onChange(s) }
+                sliderRow("크기(블러)", value: shadow.radius, range: 0...60) { v in var s = shadow; s.radius = v; onChange(s) }
+                if shadow.mode == .directional {
+                    sliderRow("거리", value: shadow.distance, range: 0...60) { v in var s = shadow; s.distance = v; onChange(s) }
+                    sliderRow("각도 (°)", value: shadow.angle, range: 0...360) { v in var s = shadow; s.angle = v; onChange(s) }
+                }
+                colorRow("그림자 색", color: shadow.color) { c in var s = shadow; s.color = c; onChange(s) }
+            }
+        }
+    }
+
+    private func borderEditor(_ title: String, border: BorderStyle, onChange: @escaping (BorderStyle) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(title, isOn: Binding(
+                get: { border.isEnabled },
+                set: { v in var b = border; b.isEnabled = v; onChange(b) }
+            ))
+            .font(.caption.weight(.medium))
+            if border.isEnabled {
+                sliderRow("모서리 라운드", value: border.cornerRadius, range: 0...60) { v in var b = border; b.cornerRadius = v; onChange(b) }
+                sliderRow("테두리 두께", value: border.width, range: 0...20) { v in var b = border; b.width = v; onChange(b) }
+                colorRow("테두리 색", color: border.color) { c in var b = border; b.color = c; onChange(b) }
+                Toggle("점선", isOn: Binding(
+                    get: { border.isDashed },
+                    set: { v in var b = border; b.isDashed = v; onChange(b) }
+                ))
+            }
+        }
+    }
+
+    // MARK: - Mutators
+
+    private func updateShape(id: UUID, _ mutate: (inout ShapeProperties) -> Void) {
+        viewModel.updateLayer(id: id) { layer in
+            if case .shape(var p) = layer.content { mutate(&p); layer.content = .shape(p) }
+        }
+    }
+    private func updateText(id: UUID, _ mutate: (inout TextProperties) -> Void) {
+        viewModel.updateLayer(id: id) { layer in
+            if case .text(var p) = layer.content {
+                mutate(&p)
+                layer.content = .text(p)
+                let center = CGPoint(x: layer.frame.midX, y: layer.frame.midY)
+                layer.frame = CanvasRenderer.idealTextFrame(for: p, centeredAt: center)
+            }
+        }
+    }
+    private func updateStamp(id: UUID, _ mutate: (inout StampProperties) -> Void) {
+        viewModel.updateLayer(id: id) { layer in
+            if case .stamp(var p) = layer.content { mutate(&p); layer.content = .stamp(p) }
+        }
+    }
+    private func updateCustomIcon(id: UUID, _ mutate: (inout CustomIconProperties) -> Void) {
+        viewModel.updateLayer(id: id) { layer in
+            if case .customIcon(var p) = layer.content { mutate(&p); layer.content = .customIcon(p) }
+        }
+    }
+    private func updateMosaic(id: UUID, _ mutate: (inout MosaicProperties) -> Void) {
+        viewModel.updateLayer(id: id) { layer in
+            if case .mosaic(var p) = layer.content { mutate(&p); layer.content = .mosaic(p) }
+        }
+    }
+
+    private func pickWatermarkImage() {
+        let panel = NSOpenPanel()
+        panel.title = "워터마크 이미지 선택"
+        var types: [UTType] = [.png, .jpeg, .svg]
+        if let svg = UTType(filenameExtension: "svg"), !types.contains(svg) {
+            types.append(svg)
+        }
+        panel.allowedContentTypes = types
+        if panel.runModal() == .OK, let url = panel.url {
+            settings.model.watermark.imagePath = url.path
+        }
+    }
+}
+
+/// Categorized embedded-font picker popover with live "한글字KRgil" preview.
+private struct EmbeddedFontPickerButton: View {
+    let selectedFontName: String
+    let onSelect: (String) -> Void
+
+    @ObservedObject private var fontManager = EmbeddedFontManager.shared
+    @State private var isPresented = false
+    @State private var selectedCategory: String = "전체"
+
+    private let previewSample = "한글字KRgil"
+    private let panelBackground = Color(red: 0.13, green: 0.13, blue: 0.15)
+    private let rowBackground = Color(red: 0.19, green: 0.19, blue: 0.22)
+    private let highlightBlue = Color(red: 0.18, green: 0.58, blue: 1.0)
+    private let categoryGold = Color(red: 1.0, green: 0.78, blue: 0.24)
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(fontManager.displayName(for: selectedFontName))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    Text(previewSample)
+                        .font(Font(fontManager.nsFont(for: selectedFontName, size: 14)))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.secondary.opacity(0.14))
+            .cornerRadius(6)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $isPresented, arrowEdge: .leading) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("내장 폰트 선택")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                    Spacer()
+                    Text("\(filteredCategories.reduce(0) { $0 + $1.families.count })종")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.white.opacity(0.65))
+                }
+
+                // Category filter chips
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        categoryChip("전체")
+                        ForEach(fontManager.categories) { cat in
+                            categoryChip(cat.name)
+                        }
+                    }
+                }
+
+                // Column header
+                HStack(spacing: 10) {
+                    Text("폰트 이름")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white.opacity(0.65))
+                        .frame(width: 150, alignment: .leading)
+                    Text("미리보기")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white.opacity(0.65))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 8)
+
+                Divider()
+                    .background(Color.white.opacity(0.18))
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(filteredCategories) { cat in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(cat.name)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(categoryGold)
+                                    .padding(.horizontal, 4)
+
+                                ForEach(cat.families) { fam in
+                                    let isSelected = fam.weights.contains { $0.postScriptName == selectedFontName }
+                                    let representative = fam.weights.first(where: { $0.postScriptName == selectedFontName }) ?? fam.defaultFont
+                                    Button {
+                                        onSelect(representative.postScriptName)
+                                        isPresented = false
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            // Left column: font family name (+ weight count badge)
+                                            HStack(spacing: 4) {
+                                                Text(fam.name)
+                                                    .font(.caption.weight(isSelected ? .bold : .medium))
+                                                    .foregroundColor(isSelected ? .white : .white.opacity(0.88))
+                                                    .lineLimit(1)
+                                                if fam.weights.count > 1 {
+                                                    Text("\(fam.weights.count)")
+                                                        .font(.system(size: 9, weight: .bold))
+                                                        .foregroundColor(.white.opacity(0.85))
+                                                        .padding(.horizontal, 4)
+                                                        .padding(.vertical, 1)
+                                                        .background(Color.white.opacity(0.16))
+                                                        .cornerRadius(4)
+                                                }
+                                            }
+                                            .frame(width: 150, alignment: .leading)
+
+                                            Rectangle()
+                                                .fill(Color.white.opacity(0.12))
+                                                .frame(width: 1, height: 22)
+
+                                            // Right column: left-aligned preview
+                                            Text(previewSample)
+                                                .font(Font(fontManager.nsFont(for: representative.postScriptName, size: 17)))
+                                                .foregroundColor(.white)
+                                                .lineLimit(1)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                            if isSelected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 13, weight: .bold))
+                                                    .foregroundColor(highlightBlue)
+                                            }
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 6)
+                                        .background(isSelected ? highlightBlue.opacity(0.32) : rowBackground)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .stroke(isSelected ? highlightBlue : Color.clear, lineWidth: 1.5)
+                                        )
+                                        .cornerRadius(6)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .frame(width: 420, height: 480)
+            .background(panelBackground)
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    private var filteredCategories: [EmbeddedFontCategory] {
+        if selectedCategory == "전체" {
+            return fontManager.categories
+        }
+        return fontManager.categories.filter { $0.name == selectedCategory }
+    }
+
+    private func categoryChip(_ name: String) -> some View {
+        Button {
+            selectedCategory = name
+        } label: {
+            Text(name)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(selectedCategory == name ? highlightBlue : rowBackground)
+                .foregroundColor(.white)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(selectedCategory == name ? highlightBlue : Color.white.opacity(0.15), lineWidth: 1)
+                )
+                .cornerRadius(10)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Compact single-line Inspector slider row:
+/// [Label]  [=== slim track ===]  [editable numeric field]
+/// - Supports clearing the text field completely and typing a value directly.
+/// - Commits on Enter (Return).
+private struct CompactSliderRow: View {
+    let title: String
+    let value: Double
+    let range: ClosedRange<Double>
+    let onChange: (Double) -> Void
+
+    @State private var textValue: String = ""
+    @FocusState private var isEditing: Bool
+
+    private var isFractional: Bool {
+        range.upperBound <= 1.5
+    }
+
+    private func formatted(_ v: Double) -> String {
+        isFractional ? String(format: "%.2f", v) : String(format: "%.0f", v)
+    }
+
+    private func commitText() {
+        let trimmed = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let parsed = Double(trimmed) else {
+            textValue = formatted(value)
+            return
+        }
+        let clamped = min(range.upperBound, max(range.lowerBound, parsed))
+        onChange(clamped)
+        textValue = formatted(clamped)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.caption)
+                .lineLimit(1)
+                .frame(width: 72, alignment: .leading)
+
+            // Slim custom drag bar
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let span = max(0.0001, range.upperBound - range.lowerBound)
+                let ratio = min(1, max(0, (value - range.lowerBound) / span))
+                let knobX = CGFloat(ratio) * width
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(height: 3)
+
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(width: max(0, knobX), height: 3)
+
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 11, height: 11)
+                        .shadow(color: .black.opacity(0.35), radius: 1, x: 0, y: 0.5)
+                        .offset(x: knobX - 5.5)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { gesture in
+                            let t = min(1, max(0, Double(gesture.location.x / width)))
+                            let newVal = range.lowerBound + t * span
+                            let rounded = isFractional ? (newVal * 100).rounded() / 100 : newVal.rounded()
+                            onChange(rounded)
+                            textValue = formatted(rounded)
+                        }
+                )
+            }
+            .frame(height: 18)
+
+            TextField("", text: $textValue)
+                .font(.caption.monospacedDigit())
+                .multilineTextAlignment(.trailing)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 3)
+                .frame(width: 44)
+                .background(Color.white.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(isEditing ? Color.accentColor : Color.white.opacity(0.14), lineWidth: 1)
+                )
+                .cornerRadius(4)
+                .focused($isEditing)
+                .onSubmit {
+                    commitText()
+                    isEditing = false
+                }
+                .onChange(of: isEditing) { _, focused in
+                    if !focused {
+                        commitText()
+                    }
+                }
+                .onAppear {
+                    textValue = formatted(value)
+                }
+                .onChange(of: value) { _, newValue in
+                    if !isEditing {
+                        textValue = formatted(newValue)
+                    }
+                }
+        }
+        .frame(height: 22)
+    }
+}

@@ -1,0 +1,170 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension NSPasteboard.PasteboardType {
+    static let damiCustomIconID = NSPasteboard.PasteboardType("com.dami.custom-icon-id")
+}
+
+struct StampPanelView: View {
+    @ObservedObject var viewModel: EditorViewModel
+    @ObservedObject var iconStore = CustomIconStore.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("기본 스탬프")
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.secondary)
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 50))], spacing: 6) {
+                ForEach(StampKind.allCases) { kind in
+                    Button {
+                        viewModel.activeStampKind = kind
+                        viewModel.selectedTool = .stamp
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: stampIcon(for: kind))
+                                .font(.system(size: 22))
+                            Text(kind.displayName)
+                                .font(.system(size: 10))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(viewModel.selectedTool == .stamp && viewModel.activeStampKind == kind ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.08))
+                        .cornerRadius(7)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            HStack {
+                Text("다음 숫자")
+                    .font(.caption)
+                Spacer()
+                Stepper("\(viewModel.nextStampNumber)", value: $viewModel.nextStampNumber, in: 1...99)
+                    .font(.caption.monospacedDigit())
+            }
+
+            Divider()
+
+            HStack {
+                Text("아이콘")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button {
+                    let added = iconStore.presentImportPanel()
+                    if let first = added.first {
+                        viewModel.activeCustomIconID = first.id
+                        viewModel.selectedTool = .customIcon
+                    }
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                }
+                .buttonStyle(.plain)
+                .help("SVG 또는 PNG 아이콘 등록")
+            }
+
+            if iconStore.items.isEmpty {
+                Text("SVG / PNG\n+ 버튼으로 추가")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(Color.secondary.opacity(0.06))
+                    .cornerRadius(6)
+                Spacer(minLength: 0)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 50))], spacing: 6) {
+                        ForEach(iconStore.items) { item in
+                            CustomIconCell(
+                                item: item,
+                                isSelected: viewModel.selectedTool == .customIcon && viewModel.activeCustomIconID == item.id,
+                                onSelect: {
+                                    viewModel.activeCustomIconID = item.id
+                                    viewModel.selectedTool = .customIcon
+                                },
+                                onDelete: {
+                                    iconStore.deleteIcon(id: item.id)
+                                    if viewModel.activeCustomIconID == item.id {
+                                        viewModel.activeCustomIconID = iconStore.items.first?.id
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .padding(6)
+                }
+                .background(Color.white)
+                .cornerRadius(8)
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .padding(8)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func stampIcon(for kind: StampKind) -> String {
+        switch kind {
+        case .circleNumber: return "1.circle.fill"
+        case .squareNumber: return "1.square.fill"
+        case .arrowRight: return "arrow.right.circle.fill"
+        case .checkMark: return "checkmark.circle.fill"
+        case .pin: return "mappin.circle.fill"
+        case .exclamation: return "exclamationmark.circle.fill"
+        case .settings: return "gearshape.fill"
+        case .folder: return "folder.fill"
+        case .search: return "magnifyingglass"
+        case .copy: return "doc.on.doc.fill"
+        case .thumbsUp: return "hand.thumbsup.fill"
+        case .thumbsDown: return "hand.thumbsdown.fill"
+        }
+    }
+}
+
+private struct CustomIconCell: View {
+    let item: CustomIconItem
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        VStack(spacing: 3) {
+            if let img = CustomIconStore.shared.image(for: item.id) {
+                Image(nsImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 30, height: 30)
+            } else {
+                Image(systemName: "questionmark.square")
+                    .font(.system(size: 22))
+                    .frame(width: 30, height: 30)
+            }
+            Text(item.name)
+                .font(.system(size: 9))
+                .foregroundColor(.black.opacity(0.85))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .padding(3)
+        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.black.opacity(0.05))
+        .cornerRadius(6)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onSelect()
+        }
+        .onDrag {
+            NSItemProvider(object: ("DAMI_ICON:\(item.id.uuidString)") as NSString)
+        }
+        .contextMenu {
+            Text("\(item.name) (\(item.format.displayName))")
+            Divider()
+            Button("삭제", role: .destructive, action: onDelete)
+        }
+    }
+}

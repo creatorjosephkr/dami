@@ -1,0 +1,17 @@
+# SwiftPM build artifacts
+.build/
+.swiftpm/
+build/
+
+# macOS metadata
+.DS_Store
+*.swp
+*~
+
+# Large font archives (individual TTF/OTF fonts are bundled)
+fonts/*.zip
+fonts/5. */
+
+# Xcode user data
+xcuserdata/
+*.xcodeproj/

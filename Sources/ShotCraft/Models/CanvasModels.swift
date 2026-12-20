@@ -1,0 +1,754 @@
+import AppKit
+import SwiftUI
+
+struct CodableColor: Codable, Equatable, Hashable {
+    var red: Double
+    var green: Double
+    var blue: Double
+    var alpha: Double
+
+    static let black = CodableColor(red: 0, green: 0, blue: 0, alpha: 1)
+    static let white = CodableColor(red: 1, green: 1, blue: 1, alpha: 1)
+    static let clear = CodableColor(red: 0, green: 0, blue: 0, alpha: 0)
+    static let red = CodableColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1)
+    static let blue = CodableColor(red: 0.23, green: 0.51, blue: 0.96, alpha: 1)
+    static let green = CodableColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1)
+    static let yellow = CodableColor(red: 0.98, green: 0.8, blue: 0.08, alpha: 1)
+    static let orange = CodableColor(red: 0.98, green: 0.45, blue: 0.09, alpha: 1)
+
+    init(red: Double, green: Double, blue: Double, alpha: Double = 1.0) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+        self.alpha = alpha
+    }
+
+    init(_ nsColor: NSColor) {
+        let c = nsColor.usingColorSpace(.sRGB) ?? .black
+        self.red = Double(c.redComponent)
+        self.green = Double(c.greenComponent)
+        self.blue = Double(c.blueComponent)
+        self.alpha = Double(c.alphaComponent)
+    }
+
+    var nsColor: NSColor {
+        NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+    }
+
+    var cgColor: CGColor {
+        nsColor.cgColor
+    }
+
+    var swiftUIColor: Color {
+        Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)
+    }
+}
+
+enum ShadowMode: String, Codable, CaseIterable, Identifiable {
+    case directional
+    case spread
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .directional: return "일반 그림자"
+        case .spread: return "네 방향 퍼짐"
+        }
+    }
+}
+
+struct ShadowStyle: Codable, Equatable {
+    var isEnabled: Bool
+    var mode: ShadowMode
+    var color: CodableColor
+
+    // Directional shadow properties (preserved across mode switches)
+    var directionalOpacity: Double
+    var directionalRadius: Double
+    var distance: Double
+    var angle: Double // degrees: 0 = right, 90 = down, 180 = left, 270 = up
+
+    // Spread shadow properties (preserved across mode switches)
+    var spreadOpacity: Double
+    var spreadRadius: Double
+
+    var opacity: Double {
+        get { mode == .directional ? directionalOpacity : spreadOpacity }
+        set {
+            if mode == .directional {
+                directionalOpacity = newValue
+            } else {
+                spreadOpacity = newValue
+            }
+        }
+    }
+
+    var radius: Double {
+        get { mode == .directional ? directionalRadius : spreadRadius }
+        set {
+            if mode == .directional {
+                directionalRadius = newValue
+            } else {
+                spreadRadius = newValue
+            }
+        }
+    }
+
+    var offsetX: Double {
+        guard mode == .directional else { return 0 }
+        return distance * cos(angle * .pi / 180.0)
+    }
+
+    var offsetY: Double {
+        guard mode == .directional else { return 0 }
+        return distance * sin(angle * .pi / 180.0)
+    }
+
+    init(
+        isEnabled: Bool,
+        mode: ShadowMode = .spread,
+        color: CodableColor = .black,
+        opacity: Double? = nil,
+        radius: Double? = nil,
+        distance: Double = 5,
+        angle: Double = 295,
+        directionalOpacity: Double = 0.30,
+        directionalRadius: Double = 5,
+        spreadOpacity: Double = 0.20,
+        spreadRadius: Double = 10
+    ) {
+        self.isEnabled = isEnabled
+        self.mode = mode
+        self.color = color
+        self.distance = distance
+        self.angle = angle
+        self.directionalOpacity = (mode == .directional ? opacity : nil) ?? directionalOpacity
+        self.directionalRadius = (mode == .directional ? radius : nil) ?? directionalRadius
+        self.spreadOpacity = (mode == .spread ? opacity : nil) ?? spreadOpacity
+        self.spreadRadius = (mode == .spread ? radius : nil) ?? spreadRadius
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case isEnabled, mode, color, distance, angle
+        case directionalOpacity, directionalRadius
+        case spreadOpacity, spreadRadius
+        case opacity, radius // legacy fallback
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        let decodedMode = try c.decodeIfPresent(ShadowMode.self, forKey: .mode) ?? .spread
+        self.mode = decodedMode
+        self.color = try c.decodeIfPresent(CodableColor.self, forKey: .color) ?? .black
+        self.distance = try c.decodeIfPresent(Double.self, forKey: .distance) ?? 5
+        self.angle = try c.decodeIfPresent(Double.self, forKey: .angle) ?? 295
+
+        let legacyOpacity = try c.decodeIfPresent(Double.self, forKey: .opacity)
+        let legacyRadius = try c.decodeIfPresent(Double.self, forKey: .radius)
+
+        self.directionalOpacity = try c.decodeIfPresent(Double.self, forKey: .directionalOpacity)
+            ?? (decodedMode == .directional ? legacyOpacity : nil)
+            ?? 0.30
+        self.directionalRadius = try c.decodeIfPresent(Double.self, forKey: .directionalRadius)
+            ?? (decodedMode == .directional ? legacyRadius : nil)
+            ?? 5
+        self.spreadOpacity = try c.decodeIfPresent(Double.self, forKey: .spreadOpacity)
+            ?? (decodedMode == .spread ? legacyOpacity : nil)
+            ?? 0.20
+        self.spreadRadius = try c.decodeIfPresent(Double.self, forKey: .spreadRadius)
+            ?? (decodedMode == .spread ? legacyRadius : nil)
+            ?? 10
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(isEnabled, forKey: .isEnabled)
+        try c.encode(mode, forKey: .mode)
+        try c.encode(color, forKey: .color)
+        try c.encode(distance, forKey: .distance)
+        try c.encode(angle, forKey: .angle)
+        try c.encode(directionalOpacity, forKey: .directionalOpacity)
+        try c.encode(directionalRadius, forKey: .directionalRadius)
+        try c.encode(spreadOpacity, forKey: .spreadOpacity)
+        try c.encode(spreadRadius, forKey: .spreadRadius)
+    }
+
+    static let directionalDefault = ShadowStyle(
+        isEnabled: true,
+        mode: .directional,
+        color: .black,
+        distance: 5,
+        angle: 295,
+        directionalOpacity: 0.30,
+        directionalRadius: 5,
+        spreadOpacity: 0.20,
+        spreadRadius: 10
+    )
+
+    static let spreadDefault = ShadowStyle(
+        isEnabled: true,
+        mode: .spread,
+        color: .black,
+        distance: 5,
+        angle: 295,
+        directionalOpacity: 0.30,
+        directionalRadius: 5,
+        spreadOpacity: 0.20,
+        spreadRadius: 10
+    )
+
+    static let appendedRegionDefault = ShadowStyle(
+        isEnabled: true,
+        mode: .spread,
+        color: .black,
+        distance: 5,
+        angle: 295,
+        directionalOpacity: 0.30,
+        directionalRadius: 5,
+        spreadOpacity: 0.40,
+        spreadRadius: 10
+    )
+
+    static let `default` = ShadowStyle.spreadDefault
+
+    static let none = ShadowStyle(
+        isEnabled: false,
+        mode: .spread,
+        color: .black,
+        distance: 5,
+        angle: 295,
+        directionalOpacity: 0.30,
+        directionalRadius: 5,
+        spreadOpacity: 0.20,
+        spreadRadius: 10
+    )
+
+    var requiredPadding: CGFloat {
+        guard isEnabled else { return 0 }
+        let distPad: CGFloat = mode == .directional ? CGFloat(abs(distance)) : 0
+        return ceil(CGFloat(radius) * 1.9 + distPad)
+    }
+}
+
+struct BorderStyle: Codable, Equatable {
+    var isEnabled: Bool
+    var color: CodableColor
+    var width: Double
+    var cornerRadius: Double
+    var isDashed: Bool
+
+    /// macOS Crayon "Aluminum" (#999999)
+    static let aluminum = CodableColor(red: 0.6, green: 0.6, blue: 0.6, alpha: 1.0)
+    /// macOS Crayon "Tin" / 주석 (#7F7F7F)
+    static let tin = CodableColor(red: 0.498, green: 0.498, blue: 0.498, alpha: 1.0)
+
+    static let none = BorderStyle(
+        isEnabled: false,
+        color: aluminum,
+        width: 1,
+        cornerRadius: 0,
+        isDashed: false
+    )
+
+    static let regionDefault = BorderStyle(
+        isEnabled: true,
+        color: aluminum,
+        width: 1,
+        cornerRadius: 18,
+        isDashed: false
+    )
+
+    static let appendedRegionDefault = BorderStyle(
+        isEnabled: true,
+        color: tin,
+        width: 1,
+        cornerRadius: 8,
+        isDashed: false
+    )
+}
+
+enum ToolKind: String, CaseIterable, Identifiable {
+    case select
+    case hand
+    case crop
+    case rectangle
+    case ellipse
+    case line
+    case arrow
+    case curvedArrow
+    case text
+    case stamp
+    case customIcon
+    case mosaic
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .select: return "선택"
+        case .hand: return "이동"
+        case .crop: return "자르기"
+        case .rectangle: return "사각형"
+        case .ellipse: return "원"
+        case .line: return "선"
+        case .arrow: return "화살표"
+        case .curvedArrow: return "곡선 화살표"
+        case .text: return "텍스트"
+        case .stamp: return "스탬프"
+        case .customIcon: return "아이콘"
+        case .mosaic: return "모자이크"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .select: return "cursorarrow"
+        case .hand: return "hand.raised"
+        case .crop: return "crop"
+        case .rectangle: return "rectangle"
+        case .ellipse: return "circle"
+        case .line: return "line.diagonal"
+        case .arrow: return "arrow.up.right"
+        case .curvedArrow: return "scribble.variable"
+        case .text: return "textformat"
+        case .stamp: return "number.circle"
+        case .customIcon: return "star.square.on.square"
+        case .mosaic: return "checkerboard.rectangle"
+        }
+    }
+}
+
+enum ShapeKind: String, Codable, CaseIterable {
+    case rectangle
+    case ellipse
+    case line
+    case arrow
+    case curvedArrow
+}
+
+enum ArrowStartStyle: String, Codable, CaseIterable, Identifiable {
+    case butt
+    case round
+    case dot
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .butt: return "직각"
+        case .round: return "라운드"
+        case .dot: return "둥근 점"
+        }
+    }
+}
+
+enum ArrowEndStyle: String, Codable, CaseIterable, Identifiable {
+    case triangle
+    case open
+    case diamond
+    case dot
+    case none
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .triangle: return "삼각 화살촉"
+        case .open: return "열린 화살촉"
+        case .diamond: return "다이아몬드"
+        case .dot: return "둥근 점"
+        case .none: return "없음"
+        }
+    }
+}
+
+enum StampKind: String, Codable, CaseIterable, Identifiable {
+    case circleNumber
+    case squareNumber
+    case arrowRight
+    case checkMark
+    case pin
+    case exclamation
+    case settings
+    case folder
+    case search
+    case copy
+    case thumbsUp
+    case thumbsDown
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .circleNumber: return "원 숫자"
+        case .squareNumber: return "사각 숫자"
+        case .arrowRight: return "화살표"
+        case .checkMark: return "체크"
+        case .pin: return "핀"
+        case .exclamation: return "강조"
+        case .settings: return "설정"
+        case .folder: return "폴더"
+        case .search: return "검색"
+        case .copy: return "복사"
+        case .thumbsUp: return "추천"
+        case .thumbsDown: return "비추천"
+        }
+    }
+}
+
+enum MosaicMode: String, Codable, CaseIterable {
+    case pixelate
+    case blur
+
+    var displayName: String {
+        switch self {
+        case .pixelate: return "모자이크"
+        case .blur: return "블러"
+        }
+    }
+}
+
+enum ExportImageFormat: String, Codable, CaseIterable, Identifiable {
+    case png
+    case jpg
+
+    var id: String { rawValue }
+    var displayName: String { rawValue.uppercased() }
+}
+
+enum CanvasBackgroundMode: String, Codable, CaseIterable, Identifiable {
+    case white
+    case darkTransparent
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .white: return "흰색 배경"
+        case .darkTransparent: return "투명 배경"
+        }
+    }
+}
+
+enum DualMonitorResolutionMode: String, Codable, CaseIterable, Identifiable {
+    case keepOriginal
+    case fitHeight
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .keepOriginal: return "원본 해상도 유지"
+        case .fitHeight: return "크기 맞춤"
+        }
+    }
+}
+
+enum WatermarkType: String, Codable, CaseIterable, Identifiable {
+    case text
+    case image
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .text: return "텍스트"
+        case .image: return "이미지"
+        }
+    }
+}
+
+enum WatermarkPosition: String, Codable, CaseIterable, Identifiable {
+    case topLeft, topCenter, topRight
+    case middleLeft, center, middleRight
+    case bottomLeft, bottomCenter, bottomRight
+
+    var id: String { rawValue }
+}
+
+struct WatermarkConfig: Codable, Equatable {
+    var isEnabled: Bool
+    var type: WatermarkType
+    var text: String
+    var fontName: String
+    var fontSize: Double
+    var textColor: CodableColor
+    var imagePath: String
+    var imageScale: Double
+    var opacity: Double
+    var position: WatermarkPosition
+    var marginX: Double
+    var marginY: Double
+
+    static let `default` = WatermarkConfig(
+        isEnabled: false,
+        type: .text,
+        text: "© MyBlog",
+        fontName: "Helvetica Neue",
+        fontSize: 18,
+        textColor: CodableColor(red: 0, green: 0, blue: 0, alpha: 0.75),
+        imagePath: "",
+        imageScale: 0.15,
+        opacity: 0.7,
+        position: .bottomRight,
+        marginX: 20,
+        marginY: 20
+    )
+}
+
+enum ArrangeAction {
+    case bringToFront
+    case bringForward
+    case sendBackward
+    case sendToBack
+}
+
+enum AlignmentKind: String, CaseIterable {
+    case left
+    case centerHorizontal
+    case right
+    case top
+    case centerVertical
+    case bottom
+    case distributeHorizontal
+    case distributeVertical
+}
+
+enum TextHorizontalAlignment: String, Codable, CaseIterable, Identifiable {
+    case left
+    case center
+    case right
+
+    var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .left: return "text.alignleft"
+        case .center: return "text.aligncenter"
+        case .right: return "text.alignright"
+        }
+    }
+
+    var nsTextAlignment: NSTextAlignment {
+        switch self {
+        case .left: return .left
+        case .center: return .center
+        case .right: return .right
+        }
+    }
+}
+
+struct TextProperties: Codable, Equatable {
+    var text: String
+    var fontName: String
+    var fontSize: Double
+    var isBold: Bool
+    var isItalic: Bool
+    var alignment: TextHorizontalAlignment
+    var textColor: CodableColor
+    var strokeEnabled: Bool
+    var strokeColor: CodableColor
+    var strokeWidth: Double
+    var backgroundEnabled: Bool
+    var backgroundColor: CodableColor
+    var backgroundCornerRadius: Double
+    var backgroundPadding: Double
+    var backgroundBorderEnabled: Bool
+    var backgroundBorderColor: CodableColor
+    var backgroundBorderWidth: Double
+    var backgroundBorderOpacity: Double
+    var shadow: ShadowStyle
+
+    static let `default` = TextProperties(
+        text: "여기에 입력",
+        fontName: EmbeddedFontManager.shared.defaultPostScriptName,
+        fontSize: 28,
+        isBold: true,
+        isItalic: false,
+        alignment: .center,
+        textColor: .white,
+        strokeEnabled: false,
+        strokeColor: .black,
+        strokeWidth: 2,
+        backgroundEnabled: true,
+        backgroundColor: CodableColor(red: 0.1, green: 0.1, blue: 0.14, alpha: 0.85),
+        backgroundCornerRadius: 8,
+        backgroundPadding: 10,
+        backgroundBorderEnabled: false,
+        backgroundBorderColor: .white,
+        backgroundBorderWidth: 2,
+        backgroundBorderOpacity: 1.0,
+        shadow: .none
+    )
+}
+
+struct MosaicProperties: Codable, Equatable {
+    var mode: MosaicMode
+    var intensity: Double // pixel scale or blur radius
+    var isEllipse: Bool
+
+    static let `default` = MosaicProperties(mode: .pixelate, intensity: 14, isEllipse: false)
+}
+
+struct StampProperties: Codable, Equatable {
+    var kind: StampKind
+    var number: Int
+    var color: CodableColor
+    var textColor: CodableColor
+    var shadow: ShadowStyle
+
+    static let `default` = StampProperties(
+        kind: .circleNumber,
+        number: 1,
+        color: .red,
+        textColor: .white,
+        shadow: ShadowStyle(isEnabled: true, mode: .directional, color: .black, opacity: 0.25, radius: 6, distance: 3, angle: 90)
+    )
+}
+
+struct CustomIconProperties: Codable, Equatable {
+    var iconID: UUID
+    var tintEnabled: Bool
+    var tintColor: CodableColor
+    var shadow: ShadowStyle
+}
+
+struct ShapeProperties: Codable, Equatable {
+    var kind: ShapeKind
+    var fillEnabled: Bool
+    var fillColor: CodableColor
+    var strokeColor: CodableColor
+    var strokeWidth: Double
+    var cornerRadius: Double
+    var isDashed: Bool
+    var arrowStartStyle: ArrowStartStyle
+    var arrowEndStyle: ArrowEndStyle
+    var shadow: ShadowStyle
+
+    static func `default`(kind: ShapeKind) -> ShapeProperties {
+        ShapeProperties(
+            kind: kind,
+            fillEnabled: false,
+            fillColor: CodableColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 0.2),
+            strokeColor: .red,
+            strokeWidth: 4,
+            cornerRadius: 8,
+            isDashed: false,
+            arrowStartStyle: .round,
+            arrowEndStyle: (kind == .arrow || kind == .curvedArrow) ? .triangle : .none,
+            shadow: .none
+        )
+    }
+}
+
+enum LayerContent: Equatable {
+    case image(NSImage, border: BorderStyle, shadow: ShadowStyle)
+    case shape(ShapeProperties)
+    case text(TextProperties)
+    case stamp(StampProperties)
+    case customIcon(CustomIconProperties)
+    case mosaic(MosaicProperties)
+}
+
+struct BezierHandleOffset: Codable, Equatable {
+    var inOffset: CGPoint
+    var outOffset: CGPoint
+    var hasCustomIn: Bool
+    var hasCustomOut: Bool
+
+    static let auto = BezierHandleOffset(inOffset: .zero, outOffset: .zero, hasCustomIn: false, hasCustomOut: false)
+}
+
+struct CanvasLayer: Identifiable, Equatable {
+    let id: UUID
+    var frame: CGRect // top-left origin in document coordinates
+    var startPoint: CGPoint? // used for line/arrow
+    var endPoint: CGPoint?   // used for line/arrow
+    var controlPoints: [CGPoint]? // used for curved arrow anchor points
+    var handleOffsets: [BezierHandleOffset]? // optional custom Bezier curvature handles per anchor
+    var rotation: Double     // degrees
+    var opacity: Double
+    var content: LayerContent
+
+    init(
+        id: UUID = UUID(),
+        frame: CGRect,
+        startPoint: CGPoint? = nil,
+        endPoint: CGPoint? = nil,
+        controlPoints: [CGPoint]? = nil,
+        handleOffsets: [BezierHandleOffset]? = nil,
+        rotation: Double = 0,
+        opacity: Double = 1.0,
+        content: LayerContent
+    ) {
+        self.id = id
+        self.frame = frame
+        self.startPoint = startPoint
+        self.endPoint = endPoint
+        self.controlPoints = controlPoints
+        self.handleOffsets = handleOffsets
+        self.rotation = rotation
+        self.opacity = opacity
+        self.content = content
+    }
+
+    var displayName: String {
+        switch content {
+        case .image: return "이미지"
+        case .shape(let p):
+            switch p.kind {
+            case .rectangle: return "사각형"
+            case .ellipse: return "원"
+            case .line: return "선"
+            case .arrow: return "화살표"
+            case .curvedArrow: return "곡선 화살표"
+            }
+        case .text(let p): return p.text.isEmpty ? "텍스트" : String(p.text.prefix(12))
+        case .stamp(let p): return "\(p.kind.displayName) \(p.number)"
+        case .customIcon: return "등록 아이콘"
+        case .mosaic(let p): return p.mode.displayName
+        }
+    }
+
+    static func == (lhs: CanvasLayer, rhs: CanvasLayer) -> Bool {
+        lhs.id == rhs.id &&
+        lhs.frame == rhs.frame &&
+        lhs.startPoint == rhs.startPoint &&
+        lhs.endPoint == rhs.endPoint &&
+        lhs.controlPoints == rhs.controlPoints &&
+        lhs.handleOffsets == rhs.handleOffsets &&
+        lhs.rotation == rhs.rotation &&
+        lhs.opacity == rhs.opacity &&
+        lhs.content == rhs.content
+    }
+}
+
+struct CanvasDocument: Equatable {
+    var contentSize: CGSize // size of the main captured image (without shadow padding)
+    var baseImage: NSImage?
+    var baseBorder: BorderStyle = .regionDefault
+    var baseShadow: ShadowStyle = .default
+    var showWatermark: Bool = false
+    var layers: [CanvasLayer] = []
+
+    var totalPadding: CGFloat {
+        let shadowPad = baseShadow.requiredPadding
+        let borderPad = baseBorder.isEnabled ? CGFloat(baseBorder.width) : 0
+        return max(shadowPad, borderPad)
+    }
+
+    var canvasSize: CGSize {
+        let pad = totalPadding
+        return CGSize(width: contentSize.width + pad * 2, height: contentSize.height + pad * 2)
+    }
+
+    var baseContentRect: CGRect {
+        let pad = totalPadding
+        return CGRect(x: pad, y: pad, width: contentSize.width, height: contentSize.height)
+    }
+
+    static func empty() -> CanvasDocument {
+        CanvasDocument(contentSize: CGSize(width: 960, height: 600), baseImage: nil)
+    }
+}

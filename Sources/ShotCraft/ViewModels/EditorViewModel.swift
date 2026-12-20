@@ -1,0 +1,545 @@
+import AppKit
+import Combine
+import ScreenCaptureKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum CurvedArrowEditMode: String, CaseIterable, Identifiable {
+    case move
+    case addAnchor
+    case deleteAnchor
+
+    var id: String { rawValue }
+}
+
+@MainActor
+final class EditorViewModel: ObservableObject {
+    @Published var document: CanvasDocument = .empty()
+    @Published var selectedTool: ToolKind = .select
+    @Published var curvedArrowEditMode: CurvedArrowEditMode = .move
+    @Published var selectedLayerIDs: Set<UUID> = []
+    @Published var zoom: CGFloat = 1.0
+    @Published var centerCanvasTrigger: Int = 0
+    @Published var statusMessage: String = ""
+
+    // Active tool defaults
+    @Published var activeStampKind: StampKind = .circleNumber
+    @Published var nextStampNumber: Int = 1
+    @Published var activeStampColor: CodableColor = .red
+    @Published var activeCustomIconID: UUID?
+    @Published var activeShapeColor: CodableColor = .red
+    @Published var activeShapeWidth: Double = 4
+    @Published var activeMosaicMode: MosaicMode = .pixelate
+    @Published var activeMosaicIntensity: Double = 14
+
+    // Crop state (insets in logical content points from each edge)
+    @Published var croppingLayerID: UUID?
+    @Published var cropTop: CGFloat = 0
+    @Published var cropBottom: CGFloat = 0
+    @Published var cropLeft: CGFloat = 0
+    @Published var cropRight: CGFloat = 0
+
+    var cropTargetRect: CGRect {
+        if let id = croppingLayerID,
+           let layer = document.layers.first(where: { $0.id == id }) {
+            return layer.frame
+        }
+        return document.baseContentRect
+    }
+
+    var isCroppingLayer: Bool {
+        if let id = croppingLayerID,
+           document.layers.contains(where: { $0.id == id }) {
+            return true
+        }
+        return false
+    }
+
+    // Display picker state
+    @Published var showDisplayPicker: Bool = false
+    @Published var availableDisplays: [SCDisplay] = []
+    @Published var isAppendingCapture: Bool = false
+
+    // Undo / Redo stacks
+    private var undoStack: [CanvasDocument] = []
+    private var redoStack: [CanvasDocument] = []
+    private let maxUndoCount = 40
+
+    private var overlayCoordinator: CaptureOverlayCoordinator?
+    let settings = AppSettings.shared
+    let iconStore = CustomIconStore.shared
+    var onRequestShowEditor: (() -> Void)?
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+
+    var primarySelectedLayer: CanvasLayer? {
+        guard let first = selectedLayerIDs.first else { return nil }
+        return document.layers.first { $0.id == first }
+    }
+
+    func pushUndoSnapshot() {
+        undoStack.append(document)
+        if undoStack.count > maxUndoCount {
+            undoStack.removeFirst()
+        }
+        redoStack.removeAll()
+    }
+
+    func undo() {
+        guard let prev = undoStack.popLast() else { return }
+        redoStack.append(document)
+        document = prev
+        selectedLayerIDs = selectedLayerIDs.filter { id in document.layers.contains { $0.id == id } }
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(document)
+        document = next
+        selectedLayerIDs = selectedLayerIDs.filter { id in document.layers.contains { $0.id == id } }
+    }
+
+    // MARK: - Capture Actions
+
+    func startFullScreenCaptureFlow(append: Bool = false) {
+        isAppendingCapture = append
+        Task {
+            do {
+                let displays = try await ScreenCaptureService.listDisplays()
+                if displays.count <= 1, let only = displays.first {
+                    let img = try await ScreenCaptureService.captureDisplay(only)
+                    applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
+                } else {
+                    self.availableDisplays = displays
+                    self.showDisplayPicker = true
+                    self.onRequestShowEditor?()
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            } catch {
+                showStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    func captureSelectedDisplay(_ display: SCDisplay) {
+        showDisplayPicker = false
+        let append = isAppendingCapture
+        Task {
+            do {
+                let img = try await ScreenCaptureService.captureDisplay(display)
+                applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
+            } catch {
+                showStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    func captureAllDisplays() {
+        showDisplayPicker = false
+        let append = isAppendingCapture
+        let mode = settings.model.dualMonitorMode
+        Task {
+            do {
+                let img = try await ScreenCaptureService.captureAllDisplays(mode: mode)
+                applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
+            } catch {
+                showStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    func startRegionCapture(append: Bool = false) {
+        isAppendingCapture = append
+        overlayCoordinator = CaptureOverlayCoordinator()
+        overlayCoordinator?.beginRegionCapture { [weak self] rect, screen in
+            guard let self else { return }
+            self.overlayCoordinator = nil
+            guard let rect else { return }
+            Task {
+                do {
+                    let displays = try await ScreenCaptureService.listDisplays()
+                    let targetDisplay = self.findDisplay(for: screen, in: displays) ?? displays.first
+                    guard let display = targetDisplay else { throw CaptureError.noDisplayFound }
+                    let img = try await ScreenCaptureService.captureRegion(rect, on: display)
+                    self.applyCapturedImage(img, isWindow: false, isRegion: true, append: append)
+                } catch {
+                    self.showStatus(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func startWindowCapture(append: Bool = false) {
+        isAppendingCapture = append
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let windows = try await ScreenCaptureService.listWindows()
+                self.overlayCoordinator = CaptureOverlayCoordinator()
+                self.overlayCoordinator?.beginWindowCapture(windows: windows) { [weak self] selected in
+                    guard let self else { return }
+                    self.overlayCoordinator = nil
+                    guard let selected else { return }
+                    Task {
+                        do {
+                            if let pid = selected.scWindow.owningApplication?.processID,
+                               let targetApp = NSRunningApplication(processIdentifier: pid) {
+                                targetApp.activate()
+                                try? await Task.sleep(nanoseconds: 220_000_000)
+                            }
+                            let img = try await ScreenCaptureService.captureWindow(selected)
+                            self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
+                        } catch {
+                            self.showStatus(error.localizedDescription)
+                        }
+                    }
+                }
+            } catch {
+                showStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    private func findDisplay(for screen: NSScreen?, in displays: [SCDisplay]) -> SCDisplay? {
+        guard let screen,
+              let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return nil
+        }
+        let targetID = CGDirectDisplayID(num.uint32Value)
+        return displays.first { $0.displayID == targetID }
+    }
+
+    func applyCapturedImage(_ image: NSImage, isWindow: Bool, isRegion: Bool, append: Bool) {
+        pushUndoSnapshot()
+
+        if append && document.baseImage != nil {
+            let maxW = min(image.size.width, document.contentSize.width * 0.75)
+            let ratio = image.size.height / max(1, image.size.width)
+            let size = CGSize(width: maxW, height: maxW * ratio)
+            let center = CGPoint(
+                x: document.canvasSize.width / 2 - size.width / 2,
+                y: document.canvasSize.height / 2 - size.height / 2
+            )
+            let layer = CanvasLayer(
+                frame: CGRect(origin: center, size: size),
+                rotation: 0,
+                opacity: 1.0,
+                content: .image(
+                    image,
+                    border: isRegion ? .appendedRegionDefault : .none,
+                    shadow: isRegion ? .appendedRegionDefault : (isWindow ? settings.model.defaultWindowShadow : .appendedRegionDefault)
+                )
+            )
+            document.layers.append(layer)
+            selectedLayerIDs = [layer.id]
+            selectedTool = .select
+            showStatus("추가 캡처 이미지를 레이어로 삽입했습니다.")
+        } else {
+            var newDoc = CanvasDocument(contentSize: image.size, baseImage: image)
+            newDoc.baseShadow = isWindow ? settings.model.defaultWindowShadow : .none
+            newDoc.baseBorder = (isRegion || isWindow) ? settings.model.defaultRegionBorder : .none
+            newDoc.showWatermark = false
+            document = newDoc
+            selectedLayerIDs.removeAll()
+            nextStampNumber = 1
+            zoom = 1.0
+
+            if settings.model.autoCopyToClipboard {
+                ExportService.copyToClipboard(document: document, settings: settings)
+            }
+            ExportService.autoSaveIfEnabled(document: document, settings: settings)
+            showStatus("캡처 완료\(settings.model.autoCopyToClipboard ? " · 클립보드 복사됨" : "")")
+        }
+
+        onRequestShowEditor?()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: - Import External Image Layer
+
+    func importImageLayer() {
+        let panel = NSOpenPanel()
+        panel.title = "이미지 불러오기"
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.png, .jpeg, .tiff, .gif, .heic, .svg]
+        guard panel.runModal() == .OK, let url = panel.url,
+              let image = NSImage(contentsOf: url) else { return }
+
+        pushUndoSnapshot()
+        let baseW = document.contentSize.width > 0 ? document.contentSize.width : 800
+        let targetW = min(image.size.width, baseW * 0.6)
+        let ratio = image.size.height / max(1, image.size.width)
+        let size = CGSize(width: max(40, targetW), height: max(40, targetW * ratio))
+        let origin = CGPoint(
+            x: document.canvasSize.width / 2 - size.width / 2,
+            y: document.canvasSize.height / 2 - size.height / 2
+        )
+        let layer = CanvasLayer(
+            frame: CGRect(origin: origin, size: size),
+            content: .image(image, border: .none, shadow: .none)
+        )
+        document.layers.append(layer)
+        selectedLayerIDs = [layer.id]
+        selectedTool = .select
+        showStatus("이미지를 캔버스에 추가했습니다.")
+    }
+
+    // MARK: - Layer Editing
+
+    func addLayer(_ layer: CanvasLayer) {
+        pushUndoSnapshot()
+        document.layers.append(layer)
+        selectedLayerIDs = [layer.id]
+    }
+
+    func updateLayer(id: UUID, _ mutate: (inout CanvasLayer) -> Void) {
+        guard let idx = document.layers.firstIndex(where: { $0.id == id }) else { return }
+        mutate(&document.layers[idx])
+    }
+
+    func deleteSelectedLayers() {
+        guard !selectedLayerIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        document.layers.removeAll { selectedLayerIDs.contains($0.id) }
+        selectedLayerIDs.removeAll()
+    }
+
+    func duplicateSelectedLayers() {
+        guard !selectedLayerIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        var newIDs: Set<UUID> = []
+        for layer in document.layers where selectedLayerIDs.contains(layer.id) {
+            let copy = CanvasLayer(
+                frame: layer.frame.offsetBy(dx: 20, dy: 20),
+                startPoint: layer.startPoint.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
+                endPoint: layer.endPoint.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
+                controlPoints: layer.controlPoints?.map { CGPoint(x: $0.x + 20, y: $0.y + 20) },
+                handleOffsets: layer.handleOffsets,
+                rotation: layer.rotation,
+                opacity: layer.opacity,
+                content: layer.content
+            )
+            document.layers.append(copy)
+            newIDs.insert(copy.id)
+        }
+        selectedLayerIDs = newIDs
+    }
+
+    func arrangeSelected(_ action: ArrangeAction) {
+        guard !selectedLayerIDs.isEmpty else { return }
+        pushUndoSnapshot()
+        let selected = document.layers.filter { selectedLayerIDs.contains($0.id) }
+        let unselected = document.layers.filter { !selectedLayerIDs.contains($0.id) }
+
+        switch action {
+        case .bringToFront:
+            document.layers = unselected + selected
+        case .sendToBack:
+            document.layers = selected + unselected
+        case .bringForward:
+            for i in stride(from: document.layers.count - 2, through: 0, by: -1) {
+                if selectedLayerIDs.contains(document.layers[i].id) &&
+                   !selectedLayerIDs.contains(document.layers[i + 1].id) {
+                    document.layers.swapAt(i, i + 1)
+                }
+            }
+        case .sendBackward:
+            for i in 1..<document.layers.count {
+                if selectedLayerIDs.contains(document.layers[i].id) &&
+                   !selectedLayerIDs.contains(document.layers[i - 1].id) {
+                    document.layers.swapAt(i, i - 1)
+                }
+            }
+        }
+    }
+
+    func alignSelected(_ alignment: AlignmentKind) {
+        let indices = document.layers.indices.filter { selectedLayerIDs.contains(document.layers[$0].id) }
+        guard !indices.isEmpty else { return }
+        pushUndoSnapshot()
+
+        let targetRect: CGRect
+        if indices.count == 1 {
+            targetRect = document.baseContentRect
+        } else {
+            targetRect = indices.dropFirst().reduce(document.layers[indices[0]].frame) {
+                $0.union(document.layers[$1].frame)
+            }
+        }
+
+        switch alignment {
+        case .left:
+            for i in indices { document.layers[i].frame.origin.x = targetRect.minX }
+        case .centerHorizontal:
+            for i in indices { document.layers[i].frame.origin.x = targetRect.midX - document.layers[i].frame.width / 2 }
+        case .right:
+            for i in indices { document.layers[i].frame.origin.x = targetRect.maxX - document.layers[i].frame.width }
+        case .top:
+            for i in indices { document.layers[i].frame.origin.y = targetRect.minY }
+        case .centerVertical:
+            for i in indices { document.layers[i].frame.origin.y = targetRect.midY - document.layers[i].frame.height / 2 }
+        case .bottom:
+            for i in indices { document.layers[i].frame.origin.y = targetRect.maxY - document.layers[i].frame.height }
+        case .distributeHorizontal:
+            guard indices.count >= 3 else { return }
+            let sorted = indices.sorted { document.layers[$0].frame.minX < document.layers[$1].frame.minX }
+            let firstMinX = document.layers[sorted.first!].frame.minX
+            let lastMaxX = document.layers[sorted.last!].frame.maxX
+            let totalWidth = sorted.reduce(CGFloat(0)) { $0 + document.layers[$1].frame.width }
+            let gap = ((lastMaxX - firstMinX) - totalWidth) / CGFloat(sorted.count - 1)
+            var currentX = firstMinX
+            for idx in sorted {
+                document.layers[idx].frame.origin.x = currentX
+                currentX += document.layers[idx].frame.width + gap
+            }
+        case .distributeVertical:
+            guard indices.count >= 3 else { return }
+            let sorted = indices.sorted { document.layers[$0].frame.minY < document.layers[$1].frame.minY }
+            let firstMinY = document.layers[sorted.first!].frame.minY
+            let lastMaxY = document.layers[sorted.last!].frame.maxY
+            let totalHeight = sorted.reduce(CGFloat(0)) { $0 + document.layers[$1].frame.height }
+            let gap = ((lastMaxY - firstMinY) - totalHeight) / CGFloat(sorted.count - 1)
+            var currentY = firstMinY
+            for idx in sorted {
+                document.layers[idx].frame.origin.y = currentY
+                currentY += document.layers[idx].frame.height + gap
+            }
+        }
+    }
+
+    func resetCropInsets() {
+        cropTop = 0
+        cropBottom = 0
+        cropLeft = 0
+        cropRight = 0
+    }
+
+    func cancelCrop() {
+        resetCropInsets()
+        croppingLayerID = nil
+        selectedTool = .select
+    }
+
+    func applyCrop() {
+        // Branch 1: Crop selected image layer
+        if let layerID = croppingLayerID,
+           let idx = document.layers.firstIndex(where: { $0.id == layerID }),
+           case .image(let layerImage, let border, let shadow) = document.layers[idx].content,
+           let cgFull = layerImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let origFrame = document.layers[idx].frame
+            let newW = origFrame.width - cropLeft - cropRight
+            let newH = origFrame.height - cropTop - cropBottom
+            guard newW >= 16, newH >= 16 else {
+                showStatus("최소 크기는 16×16px 입니다.")
+                return
+            }
+
+            let scaleX = CGFloat(cgFull.width) / max(1, origFrame.width)
+            let scaleY = CGFloat(cgFull.height) / max(1, origFrame.height)
+            let pixelRect = CGRect(
+                x: cropLeft * scaleX,
+                y: cropTop * scaleY,
+                width: newW * scaleX,
+                height: newH * scaleY
+            ).intersection(CGRect(x: 0, y: 0, width: cgFull.width, height: cgFull.height))
+
+            guard let croppedCG = cgFull.cropping(to: pixelRect) else {
+                showStatus("자르기에 실패했습니다.")
+                return
+            }
+
+            pushUndoSnapshot()
+            let croppedImage = NSImage(cgImage: croppedCG, size: NSSize(width: newW, height: newH))
+            document.layers[idx].content = .image(croppedImage, border: border, shadow: shadow)
+            document.layers[idx].frame = CGRect(
+                x: origFrame.minX + cropLeft,
+                y: origFrame.minY + cropTop,
+                width: newW,
+                height: newH
+            )
+            resetCropInsets()
+            croppingLayerID = nil
+            selectedTool = .select
+            showStatus("선택 이미지 자르기 완료 (\(Int(newW)) × \(Int(newH)) px)")
+            return
+        }
+
+        // Branch 2: Crop base background image
+        guard let baseImage = document.baseImage,
+              let cgFull = baseImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            cancelCrop()
+            return
+        }
+
+        let contentW = document.contentSize.width
+        let contentH = document.contentSize.height
+        let newW = contentW - cropLeft - cropRight
+        let newH = contentH - cropTop - cropBottom
+        guard newW >= 16, newH >= 16 else {
+            showStatus("최소 크기는 16×16px 입니다.")
+            return
+        }
+
+        let scaleX = CGFloat(cgFull.width) / max(1, contentW)
+        let scaleY = CGFloat(cgFull.height) / max(1, contentH)
+        let pixelRect = CGRect(
+            x: cropLeft * scaleX,
+            y: cropTop * scaleY,
+            width: newW * scaleX,
+            height: newH * scaleY
+        ).intersection(CGRect(x: 0, y: 0, width: cgFull.width, height: cgFull.height))
+
+        guard let croppedCG = cgFull.cropping(to: pixelRect) else {
+            showStatus("자르기에 실패했습니다.")
+            return
+        }
+
+        pushUndoSnapshot()
+        let croppedImage = NSImage(cgImage: croppedCG, size: NSSize(width: newW, height: newH))
+        let oldPad = document.totalPadding
+        document.baseImage = croppedImage
+        document.contentSize = CGSize(width: newW, height: newH)
+        let newPad = document.totalPadding
+        let shiftX = (newPad - oldPad) - cropLeft
+        let shiftY = (newPad - oldPad) - cropTop
+
+        for i in document.layers.indices {
+            document.layers[i].frame = document.layers[i].frame.offsetBy(dx: shiftX, dy: shiftY)
+            if let sp = document.layers[i].startPoint {
+                document.layers[i].startPoint = CGPoint(x: sp.x + shiftX, y: sp.y + shiftY)
+            }
+            if let ep = document.layers[i].endPoint {
+                document.layers[i].endPoint = CGPoint(x: ep.x + shiftX, y: ep.y + shiftY)
+            }
+            if let pts = document.layers[i].controlPoints {
+                document.layers[i].controlPoints = pts.map { CGPoint(x: $0.x + shiftX, y: $0.y + shiftY) }
+            }
+        }
+
+        resetCropInsets()
+        selectedTool = .select
+        showStatus("이미지 자르기 완료 (\(Int(newW)) × \(Int(newH)) px)")
+    }
+
+    // MARK: - Copy & Save
+
+    func copyToClipboard() {
+        ExportService.copyToClipboard(document: document, settings: settings)
+        showStatus("클립보드에 복사되었습니다 (투명도 유지 PNG).")
+    }
+
+    func saveAs(format: ExportImageFormat? = nil) {
+        ExportService.saveWithPanel(document: document, settings: settings, preferredFormat: format)
+    }
+
+    func showStatus(_ message: String) {
+        statusMessage = message
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if self.statusMessage == message {
+                self.statusMessage = ""
+            }
+        }
+    }
+}

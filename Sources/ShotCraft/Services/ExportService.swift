@@ -1,0 +1,100 @@
+import AppKit
+import UniformTypeIdentifiers
+
+enum ExportService {
+    @MainActor
+    static func copyToClipboard(document: CanvasDocument, settings: AppSettings) {
+        let rendered = CanvasRenderer.renderDocument(
+            document,
+            watermark: settings.model.watermark,
+            scale: 1.0,
+            includeWatermark: true,
+            backgroundColor: nil
+        )
+        let pb = NSPasteboard.general
+        pb.clearContents()
+
+        // Preserve transparency by writing PNG data explicitly
+        if let pngData = CanvasRenderer.encodeImage(rendered, format: .png) {
+            pb.setData(pngData, forType: .png)
+        }
+        if let tiffData = rendered.tiffRepresentation {
+            pb.setData(tiffData, forType: .tiff)
+        }
+    }
+
+    @MainActor
+    static func saveWithPanel(document: CanvasDocument, settings: AppSettings, preferredFormat: ExportImageFormat? = nil) {
+        let format = preferredFormat ?? settings.model.defaultExportFormat
+        let panel = NSSavePanel()
+        panel.title = "이미지 저장"
+        panel.nameFieldStringValue = settings.generateFilename(ext: format.rawValue)
+        panel.allowedContentTypes = format == .png ? [.png] : [.jpeg]
+
+        // Format switcher accessory view
+        let accessory = NSStackView()
+        accessory.orientation = .horizontal
+        accessory.spacing = 8
+        let label = NSTextField(labelWithString: "형식:")
+        let popup = NSPopUpButton()
+        popup.addItems(withTitles: ["PNG (투명도 유지)", "JPG"])
+        popup.selectItem(at: format == .png ? 0 : 1)
+        accessory.addArrangedSubview(label)
+        accessory.addArrangedSubview(popup)
+        accessory.frame = NSRect(x: 0, y: 0, width: 220, height: 32)
+        panel.accessoryView = accessory
+
+        guard panel.runModal() == .OK, let targetURL = panel.url else { return }
+
+        let chosenFormat: ExportImageFormat = popup.indexOfSelectedItem == 0 ? .png : .jpg
+        let bgColor: NSColor? = chosenFormat == .jpg ? settings.model.jpgBackgroundColor.nsColor : nil
+
+        let rendered = CanvasRenderer.renderDocument(
+            document,
+            watermark: settings.model.watermark,
+            scale: 1.0,
+            includeWatermark: true,
+            backgroundColor: bgColor
+        )
+        guard let data = CanvasRenderer.encodeImage(
+            rendered,
+            format: chosenFormat,
+            jpgQuality: settings.model.jpgQuality
+        ) else { return }
+
+        let finalURL = targetURL.deletingPathExtension().appendingPathExtension(chosenFormat.rawValue)
+        try? data.write(to: finalURL, options: .atomic)
+    }
+
+    @MainActor
+    static func autoSaveIfEnabled(document: CanvasDocument, settings: AppSettings) {
+        guard settings.model.autoSaveToFile else { return }
+        let folderURL = URL(fileURLWithPath: settings.model.autoSaveFolder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        let format = settings.model.defaultExportFormat
+        let bgColor: NSColor? = format == .jpg ? settings.model.jpgBackgroundColor.nsColor : nil
+        let rendered = CanvasRenderer.renderDocument(
+            document,
+            watermark: settings.model.watermark,
+            scale: 1.0,
+            includeWatermark: true,
+            backgroundColor: bgColor
+        )
+        guard let data = CanvasRenderer.encodeImage(
+            rendered,
+            format: format,
+            jpgQuality: settings.model.jpgQuality
+        ) else { return }
+
+        let filename = settings.generateFilename(ext: format.rawValue)
+        var targetURL = folderURL.appendingPathComponent(filename)
+        var counter = 1
+        while FileManager.default.fileExists(atPath: targetURL.path) {
+            let base = (filename as NSString).deletingPathExtension
+            targetURL = folderURL.appendingPathComponent("\(base)_\(counter).\(format.rawValue)")
+            counter += 1
+        }
+        try? data.write(to: targetURL, options: .atomic)
+    }
+}
