@@ -30,6 +30,15 @@ if [ -d "fonts" ]; then
     cp -f fonts/fonts.md "${RESOURCES}/Fonts/" 2>/dev/null || true
 fi
 
+# Localized display name (keeps Dami.app ASCII filename safe while displaying "담이" in Finder/Launchpad/Spotlight)
+for LANG in ko en; do
+    mkdir -p "${RESOURCES}/${LANG}.lproj"
+    cat > "${RESOURCES}/${LANG}.lproj/InfoPlist.strings" << 'LOCEOF'
+"CFBundleDisplayName" = "담이";
+"CFBundleName" = "담이";
+LOCEOF
+done
+
 cat > "${CONTENTS}/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -46,9 +55,11 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleDisplayName</key>
-    <string>담이 (Dami)</string>
+    <string>담이</string>
     <key>CFBundleName</key>
     <string>담이</string>
+    <key>LSHasLocalizedDisplayName</key>
+    <true/>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
