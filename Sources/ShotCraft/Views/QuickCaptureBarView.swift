@@ -43,6 +43,11 @@ struct QuickCaptureBarView: View {
                 .frame(height: 24)
                 .padding(.horizontal, 2)
 
+            barButton(title: "에디터 열기", systemImage: "square.and.pencil") {
+                onOpenEditorBind()
+                onOpenEditor()
+            }
+
             Button {
                 onOpenSettings()
             } label: {

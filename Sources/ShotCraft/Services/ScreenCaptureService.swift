@@ -96,25 +96,27 @@ enum ScreenCaptureService {
         return NSImage(cgImage: cgImage, size: NSSize(width: display.width, height: display.height))
     }
 
-    static func captureAllDisplays(mode: DualMonitorResolutionMode) async throws -> NSImage {
+    static func captureAllDisplaySnapshots() async throws -> [(display: SCDisplay, image: NSImage)] {
         let displays = try await listDisplays()
         guard !displays.isEmpty else { throw CaptureError.noDisplayFound }
-        if displays.count == 1 {
-            return try await captureDisplay(displays[0])
-        }
-
-        // Capture each display ordered left-to-right by frame minX
         let sorted = displays.sorted { $0.frame.minX < $1.frame.minX }
         var captured: [(display: SCDisplay, image: NSImage)] = []
         for display in sorted {
             let img = try await captureDisplay(display)
             captured.append((display, img))
         }
+        return captured
+    }
 
+    static func captureAllDisplays(mode: DualMonitorResolutionMode) async throws -> NSImage {
+        let captured = try await captureAllDisplaySnapshots()
+        if captured.count == 1 {
+            return captured[0].image
+        }
         return stitchDisplays(captured, mode: mode)
     }
 
-    private static func stitchDisplays(_ items: [(display: SCDisplay, image: NSImage)], mode: DualMonitorResolutionMode) -> NSImage {
+    static func stitchDisplays(_ items: [(display: SCDisplay, image: NSImage)], mode: DualMonitorResolutionMode) -> NSImage {
         switch mode {
         case .keepOriginal:
             let totalWidth = items.reduce(CGFloat(0)) { $0 + $1.image.size.width }
@@ -205,6 +207,10 @@ enum ScreenCaptureService {
 
     static func captureRegion(_ globalRect: CGRect, on display: SCDisplay) async throws -> NSImage {
         let fullImage = try await captureDisplay(display)
+        return try cropRegion(globalRect, from: fullImage, on: display)
+    }
+
+    static func cropRegion(_ globalRect: CGRect, from fullImage: NSImage, on display: SCDisplay) throws -> NSImage {
         let displayBounds = display.frame
         let localRect = CGRect(
             x: globalRect.minX - displayBounds.minX,

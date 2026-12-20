@@ -48,12 +48,19 @@ final class CaptureOverlayCoordinator {
         return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
     }()
 
-    func beginRegionCapture(delaySeconds: Int = 0, completion: @escaping (CGRect?, NSScreen?) -> Void) {
+    func beginRegionCapture(
+        delaySeconds: Int = 0,
+        frozenImages: [CGDirectDisplayID: NSImage] = [:],
+        completion: @escaping (CGRect?, NSScreen?) -> Void
+    ) {
         self.regionCompletion = completion
         dismissAll()
 
         for screen in NSScreen.screens {
-            let overlay = RegionOverlayWindow(screen: screen, delaySeconds: delaySeconds) { [weak self] rect, targetScreen in
+            let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
+                .map { CGDirectDisplayID($0.uint32Value) }
+            let frozen = displayID.flatMap { frozenImages[$0] }
+            let overlay = RegionOverlayWindow(screen: screen, delaySeconds: delaySeconds, frozenImage: frozen) { [weak self] rect, targetScreen in
                 guard let self else { return }
                 let cb = self.regionCompletion
                 self.regionCompletion = nil
@@ -168,12 +175,13 @@ private class OverlayBaseWindow: NSWindow {
 }
 
 private final class RegionOverlayWindow: OverlayBaseWindow {
-    init(screen: NSScreen, delaySeconds: Int = 0, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
+    init(screen: NSScreen, delaySeconds: Int = 0, frozenImage: NSImage? = nil, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
         super.init(screen: screen)
         let view = RegionSelectionView(
             frame: NSRect(origin: .zero, size: screen.frame.size),
             screen: screen,
             delaySeconds: delaySeconds,
+            frozenImage: frozenImage,
             onFinish: onFinish
         )
         self.contentView = view
@@ -183,13 +191,15 @@ private final class RegionOverlayWindow: OverlayBaseWindow {
 private final class RegionSelectionView: NSView {
     private let screenRef: NSScreen
     private let delaySeconds: Int
+    private let frozenImage: NSImage?
     private let onFinish: (CGRect?, NSScreen?) -> Void
     private var startPoint: CGPoint?
     private var currentPoint: CGPoint?
 
-    init(frame: NSRect, screen: NSScreen, delaySeconds: Int = 0, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
+    init(frame: NSRect, screen: NSScreen, delaySeconds: Int = 0, frozenImage: NSImage? = nil, onFinish: @escaping (CGRect?, NSScreen?) -> Void) {
         self.screenRef = screen
         self.delaySeconds = delaySeconds
+        self.frozenImage = frozenImage
         self.onFinish = onFinish
         super.init(frame: frame)
     }
@@ -218,6 +228,9 @@ private final class RegionSelectionView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if let frozenImage {
+            frozenImage.draw(in: bounds, from: .zero, operation: .copy, fraction: 1.0)
+        }
         NSColor.black.withAlphaComponent(0.28).setFill()
         bounds.fill()
 
@@ -236,8 +249,15 @@ private final class RegionSelectionView: NSView {
             height: abs(c.y - s.y)
         )
 
-        // Clear selected hole
-        NSGraphicsContext.current?.cgContext.clear(rect)
+        // Show crisp un-dimmed selection area
+        if let frozenImage {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: rect).addClip()
+            frozenImage.draw(in: bounds, from: .zero, operation: .copy, fraction: 1.0)
+            NSGraphicsContext.restoreGraphicsState()
+        } else {
+            NSGraphicsContext.current?.cgContext.clear(rect)
+        }
 
         // Draw selection border
         NSColor.systemBlue.setStroke()

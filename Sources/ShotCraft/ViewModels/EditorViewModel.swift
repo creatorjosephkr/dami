@@ -83,6 +83,7 @@ final class EditorViewModel: ObservableObject {
     @Published var showDisplayPicker: Bool = false
     @Published var availableDisplays: [SCDisplay] = []
     @Published var isAppendingCapture: Bool = false
+    private var pendingDisplaySnapshots: [(display: SCDisplay, image: NSImage)] = []
 
     // Delayed capture timer state
     @Published var captureDelay: CaptureDelayOption = .none
@@ -250,15 +251,16 @@ final class EditorViewModel: ObservableObject {
 
     private func performFullScreenCaptureFlow(append: Bool) {
         isAppendingCapture = append
+        pendingDisplaySnapshots = []
         Task { [weak self] in
             guard let self else { return }
             do {
-                let displays = try await ScreenCaptureService.listDisplays()
-                if displays.count <= 1, let only = displays.first {
-                    let img = try await ScreenCaptureService.captureDisplay(only)
-                    self.applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
+                let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
+                if snapshots.count <= 1, let only = snapshots.first {
+                    self.applyCapturedImage(only.image, isWindow: false, isRegion: false, append: append)
                 } else {
-                    self.availableDisplays = displays
+                    self.pendingDisplaySnapshots = snapshots
+                    self.availableDisplays = snapshots.map(\.display)
                     self.showDisplayPicker = true
                     self.onRequestShowEditor?()
                     NSApp.activate(ignoringOtherApps: true)
@@ -272,6 +274,12 @@ final class EditorViewModel: ObservableObject {
     func captureSelectedDisplay(_ display: SCDisplay) {
         showDisplayPicker = false
         let append = isAppendingCapture
+        let snapshots = pendingDisplaySnapshots
+        pendingDisplaySnapshots = []
+        if let cached = snapshots.first(where: { $0.display.displayID == display.displayID })?.image {
+            applyCapturedImage(cached, isWindow: false, isRegion: false, append: append)
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -287,6 +295,15 @@ final class EditorViewModel: ObservableObject {
         showDisplayPicker = false
         let append = isAppendingCapture
         let mode = settings.model.dualMonitorMode
+        let snapshots = pendingDisplaySnapshots
+        pendingDisplaySnapshots = []
+        if !snapshots.isEmpty {
+            let img = snapshots.count == 1
+                ? snapshots[0].image
+                : ScreenCaptureService.stitchDisplays(snapshots, mode: mode)
+            applyCapturedImage(img, isWindow: false, isRegion: false, append: append)
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -308,22 +325,42 @@ final class EditorViewModel: ObservableObject {
     private func performRegionCapture(append: Bool) {
         isAppendingCapture = append
         overlayCoordinator?.cancelActiveCapture()
-        overlayCoordinator = CaptureOverlayCoordinator()
-        overlayCoordinator?.beginRegionCapture { [weak self] rect, screen in
+        Task { [weak self] in
             guard let self else { return }
-            self.overlayCoordinator = nil
-            guard let rect else { return }
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    let displays = try await ScreenCaptureService.listDisplays()
-                    let targetDisplay = self.findDisplay(for: screen, in: displays) ?? displays.first
-                    guard let display = targetDisplay else { throw CaptureError.noDisplayFound }
-                    let img = try await ScreenCaptureService.captureRegion(rect, on: display)
-                    self.applyCapturedImage(img, isWindow: false, isRegion: true, append: append)
-                } catch {
-                    self.showStatus(error.localizedDescription)
+            do {
+                // Capture frozen snapshots BEFORE showing overlay/activating app so open menus stay visible
+                let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
+                let frozenMap = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.display.displayID, $0.image) })
+                let displays = snapshots.map(\.display)
+
+                self.overlayCoordinator = CaptureOverlayCoordinator()
+                self.overlayCoordinator?.beginRegionCapture(frozenImages: frozenMap) { [weak self] rect, screen in
+                    guard let self else { return }
+                    self.overlayCoordinator = nil
+                    guard let rect else { return }
+                    do {
+                        let targetDisplay = self.findDisplay(for: screen, in: displays) ?? displays.first
+                        guard let display = targetDisplay else { throw CaptureError.noDisplayFound }
+                        if let frozen = frozenMap[display.displayID] {
+                            let img = try ScreenCaptureService.cropRegion(rect, from: frozen, on: display)
+                            self.applyCapturedImage(img, isWindow: false, isRegion: true, append: append)
+                        } else {
+                            Task { [weak self] in
+                                guard let self else { return }
+                                do {
+                                    let img = try await ScreenCaptureService.captureRegion(rect, on: display)
+                                    self.applyCapturedImage(img, isWindow: false, isRegion: true, append: append)
+                                } catch {
+                                    self.showStatus(error.localizedDescription)
+                                }
+                            }
+                        }
+                    } catch {
+                        self.showStatus(error.localizedDescription)
+                    }
                 }
+            } catch {
+                self.showStatus(error.localizedDescription)
             }
         }
     }
