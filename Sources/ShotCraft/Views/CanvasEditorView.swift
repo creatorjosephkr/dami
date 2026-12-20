@@ -38,6 +38,7 @@ struct CanvasEditorView: NSViewRepresentable {
         _ = settings.model.watermark
         _ = settings.model.appTheme
         _ = viewModel.document.layers
+        _ = viewModel.document.canvasExpansion
         let accentNS = NSColor(AppThemePalette.current(settings.model.appTheme).accent)
         if let hs = scrollView.horizontalScroller as? AccentScroller, hs.knobTintColor != accentNS {
             hs.knobTintColor = accentNS
@@ -234,6 +235,18 @@ final class EditorCanvasNSView: NSView {
             backgroundColor: nil
         )
         rendered.draw(in: CGRect(origin: .zero, size: docSize))
+
+        // Show subtle canvas boundary outline when canvas is expanded (editor-only, not exported)
+        if viewModel.document.canvasExpansion.isExpanded {
+            cg.saveGState()
+            let inset = 0.5 / zoom
+            let borderRect = CGRect(origin: .zero, size: docSize).insetBy(dx: inset, dy: inset)
+            cg.setStrokeColor(NSColor.systemGray.withAlphaComponent(0.55).cgColor)
+            cg.setLineWidth(1.0 / zoom)
+            cg.setLineDash(phase: 0, lengths: [5 / zoom, 4 / zoom])
+            cg.stroke(borderRect)
+            cg.restoreGState()
+        }
 
         // Draw selection outlines & resize handles
         for id in viewModel.selectedLayerIDs {

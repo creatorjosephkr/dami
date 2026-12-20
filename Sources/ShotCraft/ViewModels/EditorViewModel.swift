@@ -624,6 +624,107 @@ final class EditorViewModel: ObservableObject {
         showStatus("이미지 자르기 완료 (\(Int(newW)) × \(Int(newH)) px)")
     }
 
+    // MARK: - Canvas Size Expansion
+
+    private func shiftAllLayers(dx: CGFloat, dy: CGFloat) {
+        guard dx != 0 || dy != 0 else { return }
+        for i in document.layers.indices {
+            document.layers[i].frame = document.layers[i].frame.offsetBy(dx: dx, dy: dy)
+            if let sp = document.layers[i].startPoint {
+                document.layers[i].startPoint = CGPoint(x: sp.x + dx, y: sp.y + dy)
+            }
+            if let ep = document.layers[i].endPoint {
+                document.layers[i].endPoint = CGPoint(x: ep.x + dx, y: ep.y + dy)
+            }
+            if let pts = document.layers[i].controlPoints {
+                document.layers[i].controlPoints = pts.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+            }
+        }
+    }
+
+    func setCanvasExpansion(
+        top: CGFloat? = nil,
+        bottom: CGFloat? = nil,
+        left: CGFloat? = nil,
+        right: CGFloat? = nil,
+        recordUndo: Bool = false
+    ) {
+        let old = document.canvasExpansion
+        let newTop = max(0, (top ?? old.top).rounded())
+        let newBottom = max(0, (bottom ?? old.bottom).rounded())
+        let newLeft = max(0, (left ?? old.left).rounded())
+        let newRight = max(0, (right ?? old.right).rounded())
+
+        guard newTop != old.top || newBottom != old.bottom || newLeft != old.left || newRight != old.right else {
+            return
+        }
+
+        if recordUndo {
+            pushUndoSnapshot()
+        }
+
+        document.canvasExpansion.top = newTop
+        document.canvasExpansion.bottom = newBottom
+        document.canvasExpansion.left = newLeft
+        document.canvasExpansion.right = newRight
+        shiftAllLayers(dx: newLeft - old.left, dy: newTop - old.top)
+    }
+
+    func expandCanvasUniformly(by amount: CGFloat) {
+        guard amount > 0 else { return }
+        let old = document.canvasExpansion
+        setCanvasExpansion(
+            top: old.top + amount,
+            bottom: old.bottom + amount,
+            left: old.left + amount,
+            right: old.right + amount,
+            recordUndo: true
+        )
+        let size = document.canvasSize
+        showStatus("캔버스 확장됨 (\(Int(size.width)) × \(Int(size.height)) px)")
+    }
+
+    func setCanvasTargetSize(width: CGFloat? = nil, height: CGFloat? = nil) {
+        let orig = document.originalCanvasSize
+        var newLeft: CGFloat?
+        var newRight: CGFloat?
+        var newTop: CGFloat?
+        var newBottom: CGFloat?
+
+        if let width {
+            let extraW = max(0, width.rounded() - orig.width.rounded())
+            let half = floor(extraW / 2)
+            newLeft = half
+            newRight = extraW - half
+        }
+        if let height {
+            let extraH = max(0, height.rounded() - orig.height.rounded())
+            let half = floor(extraH / 2)
+            newTop = half
+            newBottom = extraH - half
+        }
+
+        setCanvasExpansion(
+            top: newTop,
+            bottom: newBottom,
+            left: newLeft,
+            right: newRight,
+            recordUndo: true
+        )
+    }
+
+    func setCanvasExpansionBackgroundColor(_ color: CodableColor) {
+        document.canvasExpansion.backgroundColor = color
+    }
+
+    func resetCanvasExpansion() {
+        guard document.canvasExpansion.isExpanded else { return }
+        setCanvasExpansion(top: 0, bottom: 0, left: 0, right: 0, recordUndo: true)
+        centerCanvasTrigger += 1
+        let size = document.canvasSize
+        showStatus("캔버스를 원본 크기로 되돌렸습니다 (\(Int(size.width)) × \(Int(size.height)) px)")
+    }
+
     // MARK: - Copy / Cut / Paste & Save
 
     func copyAction() {

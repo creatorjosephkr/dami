@@ -443,6 +443,9 @@ struct InspectorView: View {
             }
             Divider()
 
+            canvasSizeSection
+            Divider()
+
             shadowEditor("창 그림자 (투명도 유지)", shadow: viewModel.document.baseShadow) { s in
                 viewModel.document.baseShadow = s
                 settings.model.defaultWindowShadow = s
@@ -522,6 +525,90 @@ struct InspectorView: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
         }
+    }
+
+    private var canvasSizeSection: some View {
+        let doc = viewModel.document
+        let exp = doc.canvasExpansion
+        let currentW = Int(doc.canvasSize.width.rounded())
+        let currentH = Int(doc.canvasSize.height.rounded())
+        let origW = Int(doc.originalCanvasSize.width.rounded())
+        let origH = Int(doc.originalCanvasSize.height.rounded())
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("캔버스 크기 확장")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(currentW) × \(currentH) px")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+
+            if exp.isExpanded {
+                Text("원본 크기: \(origW) × \(origH) px")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+
+            // Target width / height input
+            HStack(spacing: 6) {
+                CanvasDimensionField(label: "너비", value: Double(currentW), minValue: Double(origW)) { newW in
+                    viewModel.setCanvasTargetSize(width: CGFloat(newW))
+                }
+                CanvasDimensionField(label: "높이", value: Double(currentH), minValue: Double(origH)) { newH in
+                    viewModel.setCanvasTargetSize(height: CGFloat(newH))
+                }
+            }
+
+            // Quick uniform expand buttons
+            HStack(spacing: 4) {
+                ForEach([50, 100, 200], id: \.self) { delta in
+                    Button("+\(delta)px") {
+                        viewModel.expandCanvasUniformly(by: CGFloat(delta))
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(maxWidth: .infinity, minHeight: 24)
+                    .background(Color.secondary.opacity(0.12))
+                    .cornerRadius(4)
+                    .buttonStyle(.plain)
+                    .help("상하좌우 모두 \(delta)px 확장")
+                }
+            }
+
+            sliderRow("상단 (Top)", value: Double(exp.top), range: 0...2000) { v in
+                viewModel.setCanvasExpansion(top: CGFloat(v))
+            }
+            sliderRow("하단 (Bottom)", value: Double(exp.bottom), range: 0...2000) { v in
+                viewModel.setCanvasExpansion(bottom: CGFloat(v))
+            }
+            sliderRow("좌측 (Left)", value: Double(exp.left), range: 0...2000) { v in
+                viewModel.setCanvasExpansion(left: CGFloat(v))
+            }
+            sliderRow("우측 (Right)", value: Double(exp.right), range: 0...2000) { v in
+                viewModel.setCanvasExpansion(right: CGFloat(v))
+            }
+
+            colorRow("확장 배경색", color: exp.backgroundColor) { c in
+                viewModel.setCanvasExpansionBackgroundColor(c)
+            }
+
+            Button {
+                viewModel.resetCanvasExpansion()
+            } label: {
+                Label("원본 크기로 되돌리기", systemImage: "arrow.counterclockwise")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(maxWidth: .infinity, minHeight: 26)
+                    .background(exp.isExpanded ? theme.accent.opacity(0.16) : Color.secondary.opacity(0.08))
+                    .foregroundColor(exp.isExpanded ? theme.accent : .secondary)
+                    .cornerRadius(5)
+            }
+            .buttonStyle(.plain)
+            .disabled(!exp.isExpanded)
+        }
+        .disabled(!viewModel.hasContent)
+        .opacity(viewModel.hasContent ? 1.0 : 0.5)
     }
 
     // MARK: - Reusable Controls
@@ -936,5 +1023,67 @@ private struct CompactSliderRow: View {
                 }
         }
         .frame(height: 22)
+    }
+}
+
+/// Compact labeled numeric field for entering target canvas width/height.
+private struct CanvasDimensionField: View {
+    let label: String
+    let value: Double
+    let minValue: Double
+    let onCommit: (Double) -> Void
+
+    @ObservedObject private var settings = AppSettings.shared
+    @State private var textValue: String = ""
+    @FocusState private var isEditing: Bool
+
+    private var theme: AppThemePalette { .current(settings.model.appTheme) }
+
+    private func formatted(_ v: Double) -> String {
+        String(format: "%.0f", v)
+    }
+
+    private func commit() {
+        let trimmed = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let parsed = Double(trimmed) else {
+            textValue = formatted(value)
+            return
+        }
+        let clamped = min(20000, max(minValue, parsed.rounded()))
+        onCommit(clamped)
+        textValue = formatted(clamped)
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            TextField("", text: $textValue)
+                .font(.caption.monospacedDigit())
+                .multilineTextAlignment(.trailing)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .frame(maxWidth: .infinity)
+                .background(theme.surfaceBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(isEditing ? theme.accent : theme.border, lineWidth: 1)
+                )
+                .cornerRadius(4)
+                .focused($isEditing)
+                .onSubmit {
+                    commit()
+                    isEditing = false
+                }
+                .onChange(of: isEditing) { _, focused in
+                    if !focused { commit() }
+                }
+                .onAppear { textValue = formatted(value) }
+                .onChange(of: value) { _, newValue in
+                    if !isEditing { textValue = formatted(newValue) }
+                }
+        }
     }
 }

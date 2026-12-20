@@ -724,11 +724,26 @@ struct CanvasLayer: Identifiable, Equatable {
     }
 }
 
+struct CanvasExpansion: Equatable {
+    var top: CGFloat = 0
+    var bottom: CGFloat = 0
+    var left: CGFloat = 0
+    var right: CGFloat = 0
+    var backgroundColor: CodableColor = .white
+
+    var isExpanded: Bool {
+        top > 0 || bottom > 0 || left > 0 || right > 0
+    }
+
+    static let none = CanvasExpansion()
+}
+
 struct CanvasDocument: Equatable {
     var contentSize: CGSize // size of the main captured image (without shadow padding)
     var baseImage: NSImage?
     var baseBorder: BorderStyle = .regionDefault
     var baseShadow: ShadowStyle = .default
+    var canvasExpansion: CanvasExpansion = .none
     var showWatermark: Bool = false
     var layers: [CanvasLayer] = []
 
@@ -738,14 +753,27 @@ struct CanvasDocument: Equatable {
         return max(shadowPad, borderPad)
     }
 
-    var canvasSize: CGSize {
+    var originalCanvasSize: CGSize {
         let pad = totalPadding
         return CGSize(width: contentSize.width + pad * 2, height: contentSize.height + pad * 2)
     }
 
+    var canvasSize: CGSize {
+        let orig = originalCanvasSize
+        return CGSize(
+            width: orig.width + canvasExpansion.left + canvasExpansion.right,
+            height: orig.height + canvasExpansion.top + canvasExpansion.bottom
+        )
+    }
+
     var baseContentRect: CGRect {
         let pad = totalPadding
-        return CGRect(x: pad, y: pad, width: contentSize.width, height: contentSize.height)
+        return CGRect(
+            x: pad + canvasExpansion.left,
+            y: pad + canvasExpansion.top,
+            width: contentSize.width,
+            height: contentSize.height
+        )
     }
 
     static func empty() -> CanvasDocument {

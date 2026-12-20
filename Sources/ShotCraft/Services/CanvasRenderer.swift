@@ -64,6 +64,10 @@ enum CanvasRenderer {
             cg.setFillColor(bg.cgColor)
             cg.fill(CGRect(origin: .zero, size: size))
         }
+        if doc.canvasExpansion.isExpanded {
+            cg.setFillColor(doc.canvasExpansion.backgroundColor.cgColor)
+            cg.fill(CGRect(origin: .zero, size: size))
+        }
 
         // Flip to top-left coordinate space to match editor
         cg.saveGState()
