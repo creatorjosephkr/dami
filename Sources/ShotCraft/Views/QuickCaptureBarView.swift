@@ -7,6 +7,13 @@ struct QuickCaptureBarView: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            // Subtle drag grip handle
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.secondary.opacity(0.65))
+                .frame(width: 14, height: 34)
+                .help("드래그하여 이동")
+
             barButton(title: "전체 화면", systemImage: "display") {
                 onOpenEditorBind()
                 viewModel.startFullScreenCaptureFlow(append: false)
@@ -52,12 +59,19 @@ struct QuickCaptureBarView: View {
             .buttonStyle(.plain)
             .help("앱 종료")
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                WindowDragArea()
+            }
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                .allowsHitTesting(false)
         )
         .cornerRadius(12)
         .fixedSize()
@@ -88,16 +102,23 @@ struct QuickCaptureBarView: View {
     }
 }
 
-private struct WindowDragEnabler: NSViewRepresentable {
+private struct WindowDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            if let window = view.window {
-                window.isMovableByWindowBackground = true
-                window.level = .floating
-            }
-        }
+        let view = DragAreaNSView()
         return view
     }
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+private final class DragAreaNSView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
 }
