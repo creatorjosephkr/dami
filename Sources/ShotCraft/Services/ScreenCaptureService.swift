@@ -51,10 +51,15 @@ enum ScreenCaptureService {
 
     static func listWindows(excludingBundleID: String? = nil) async throws -> [CapturedWindowInfo] {
         let content = try await shareableContent()
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let floatingLayer = Int(CGWindowLevelForKey(.floatingWindow))
+
         return content.windows.compactMap { window in
             guard window.frame.width > 60, window.frame.height > 40 else { return nil }
             guard window.isOnScreen else { return nil }
-            guard window.windowLayer == 0 else { return nil }
+            let isOwnFloatingWindow = window.owningApplication?.processID == currentPID
+                && window.windowLayer == floatingLayer
+            guard window.windowLayer == 0 || isOwnFloatingWindow else { return nil }
             if let bid = excludingBundleID, window.owningApplication?.bundleIdentifier == bid {
                 return nil
             }

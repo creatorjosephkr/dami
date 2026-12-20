@@ -53,8 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             backing: .buffered,
             defer: false
         )
+        window.title = "빠른 캡처 바"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.hidesOnDeactivate = false
         window.standardWindowButton(.closeButton)?.isHidden = true
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window.standardWindowButton(.zoomButton)?.isHidden = true
