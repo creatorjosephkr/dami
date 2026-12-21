@@ -487,10 +487,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func positionSettingsWindowBelowCaptureBar(_ window: NSWindow) {
+        window.contentView?.layoutSubtreeIfNeeded()
+        let winSize = window.frame.size
+        guard let bar = barWindow, bar.isVisible else {
+            window.center()
+            return
+        }
+
+        let barFrame = bar.frame
+        let vf = (bar.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let gap: CGFloat = 12
+        var x = barFrame.midX - winSize.width / 2
+        var y = barFrame.minY - gap - winSize.height
+
+        x = min(max(x, vf.minX + 8), vf.maxX - winSize.width - 8)
+        y = min(max(y, vf.minY + 8), vf.maxY - winSize.height - 8)
+        window.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
+    }
+
     func openSettingsWindow() {
         if let existing = settingsWindow {
             existing.contentView = NSHostingView(rootView: SettingsView())
             existing.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
+            positionSettingsWindowBelowCaptureBar(existing)
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -509,7 +530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
         window.contentView = hosting
-        window.center()
+        positionSettingsWindowBelowCaptureBar(window)
 
         settingsWindow = window
         window.makeKeyAndOrderFront(nil)
