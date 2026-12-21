@@ -489,6 +489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
     func openSettingsWindow() {
         if let existing = settingsWindow {
+            existing.contentView = NSHostingView(rootView: SettingsView())
+            existing.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -498,7 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         let hosting = NSHostingView(rootView: settingsView)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 630),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 642),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false

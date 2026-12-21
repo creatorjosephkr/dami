@@ -6,11 +6,12 @@ struct SettingsView: View {
     @ObservedObject var settings = AppSettings.shared
     @ObservedObject var iconStore = CustomIconStore.shared
     @ObservedObject var updateChecker = UpdateChecker.shared
+    @State private var draftModel: AppSettings.DataModel = AppSettings.shared.model
 
-    private var theme: AppThemePalette { .current(settings.model.appTheme) }
+    private var theme: AppThemePalette { .current(draftModel.appTheme) }
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             TabView {
                 generalTab
                     .tabItem { Label("일반/저장", systemImage: "gearshape") }
@@ -22,28 +23,58 @@ struct SettingsView: View {
                     .tabItem { Label("사용자 아이콘", systemImage: "star.square.on.square") }
             }
 
-            HStack {
+            HStack(spacing: 12) {
                 Spacer()
-                Button("닫기") {
-                    NSApp.keyWindow?.close()
+                Button {
+                    closeSettingsWindow()
+                } label: {
+                    Text("닫기")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .frame(minWidth: 96, minHeight: 30)
                 }
                 .keyboardShortcut(.cancelAction)
+                .controlSize(.large)
+
+                Button {
+                    settings.model = draftModel
+                    applyThemeToAllWindows(draftModel.appTheme)
+                    closeSettingsWindow()
+                } label: {
+                    Text("저장")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .frame(minWidth: 96, minHeight: 30)
+                }
+                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
+            .padding(.top, 2)
         }
-        .frame(width: 520, height: 600)
+        .frame(width: 520, height: 610)
         .padding()
         .background(theme.windowBackground)
         .background(AccentScrollApplier(accentColor: theme.accent))
         .preferredColorScheme(theme.mode.colorScheme)
         .tint(theme.accent)
-        .onChange(of: settings.model.appTheme) { _, newTheme in
-            let palette = AppThemePalette.current(newTheme)
-            for window in NSApp.windows {
-                window.appearance = NSAppearance(named: newTheme.nsAppearanceName)
-                if window.title.contains("Screen Shot") {
-                    window.backgroundColor = palette.headerBackground
-                }
+        .onAppear {
+            draftModel = settings.model
+        }
+    }
+
+    private func closeSettingsWindow() {
+        if let settingsWin = NSApp.windows.first(where: { $0.title == "담이 설정" }) {
+            settingsWin.close()
+        } else {
+            NSApp.keyWindow?.close()
+        }
+    }
+
+    private func applyThemeToAllWindows(_ newTheme: AppThemeMode) {
+        let palette = AppThemePalette.current(newTheme)
+        for window in NSApp.windows {
+            window.appearance = NSAppearance(named: newTheme.nsAppearanceName)
+            if window.title.contains("Screen Shot") {
+                window.backgroundColor = palette.headerBackground
             }
         }
     }
@@ -51,7 +82,7 @@ struct SettingsView: View {
     private var generalTab: some View {
         Form {
             Section("테마") {
-                Picker("앱 색상 테마", selection: $settings.model.appTheme) {
+                Picker("앱 색상 테마", selection: $draftModel.appTheme) {
                     ForEach(AppThemeMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
@@ -60,62 +91,62 @@ struct SettingsView: View {
             }
 
             Section("플로팅 바") {
-                Slider(value: $settings.model.floatingBarBackgroundOpacity, in: 0.0...1.0, step: 0.05) {
-                    Text("배경 투명도: \(Int((settings.model.floatingBarBackgroundOpacity * 100).rounded()))%")
+                Slider(value: $draftModel.floatingBarBackgroundOpacity, in: 0.0...1.0, step: 0.05) {
+                    Text("배경 투명도: \(Int((draftModel.floatingBarBackgroundOpacity * 100).rounded()))%")
                 }
                 Text("배경 박스와 테두리에 적용되며 버튼은 선명하게 유지됩니다.")
                     .font(.caption)
                     .foregroundColor(.secondary)
 
-                Toggle("테두리 표시", isOn: $settings.model.floatingBarBorderEnabled)
-                if settings.model.floatingBarBorderEnabled {
+                Toggle("테두리 표시", isOn: $draftModel.floatingBarBorderEnabled)
+                if draftModel.floatingBarBorderEnabled {
                     HStack {
                         Text("테두리 색상")
                         Spacer()
                         PhotoshopColorPickerButton(
-                            color: settings.model.floatingBarBorderColor,
+                            color: draftModel.floatingBarBorderColor,
                             supportsOpacity: true
                         ) { newColor in
-                            settings.model.floatingBarBorderColor = newColor
+                            draftModel.floatingBarBorderColor = newColor
                         }
                         Button("기본색 복원") {
-                            settings.model.floatingBarBorderColor = AppSettings.DataModel.defaultFloatingBarBorderColor
+                            draftModel.floatingBarBorderColor = AppSettings.DataModel.defaultFloatingBarBorderColor
                         }
                         .controlSize(.small)
-                        .disabled(settings.model.floatingBarBorderColor == AppSettings.DataModel.defaultFloatingBarBorderColor)
+                        .disabled(draftModel.floatingBarBorderColor == AppSettings.DataModel.defaultFloatingBarBorderColor)
                     }
-                    Slider(value: $settings.model.floatingBarBorderWidth, in: 0.5...6.0, step: 0.5) {
-                        Text("테두리 두께: \(String(format: "%.1f", settings.model.floatingBarBorderWidth))px")
+                    Slider(value: $draftModel.floatingBarBorderWidth, in: 0.5...6.0, step: 0.5) {
+                        Text("테두리 두께: \(String(format: "%.1f", draftModel.floatingBarBorderWidth))px")
                     }
                 }
             }
 
             Section("저장 및 클립보드") {
-                Toggle("캡처 시 클립보드 자동 저장 (투명도 유지 PNG)", isOn: $settings.model.autoCopyToClipboard)
-                Toggle("캡처 시 파일 자동 저장", isOn: $settings.model.autoSaveToFile)
+                Toggle("캡처 시 클립보드 자동 저장 (투명도 유지 PNG)", isOn: $draftModel.autoCopyToClipboard)
+                Toggle("캡처 시 파일 자동 저장", isOn: $draftModel.autoSaveToFile)
                 HStack {
-                    TextField("저장 폴더", text: $settings.model.autoSaveFolder)
+                    TextField("저장 폴더", text: $draftModel.autoSaveFolder)
                     Button("선택...") { pickFolder() }
                 }
                 HStack {
-                    TextField("프로젝트 기본 폴더", text: $settings.model.defaultProjectFolder)
+                    TextField("프로젝트 기본 폴더", text: $draftModel.defaultProjectFolder)
                     Button("선택...") { pickProjectFolder() }
                 }
-                TextField("파일명 규칙", text: $settings.model.filenameTemplate)
-                Picker("기본 저장 형식", selection: $settings.model.defaultExportFormat) {
+                TextField("파일명 규칙", text: $draftModel.filenameTemplate)
+                Picker("기본 저장 형식", selection: $draftModel.defaultExportFormat) {
                     ForEach(ExportImageFormat.allCases) { f in
                         Text(f == .png ? "PNG (기본, 투명도 유지)" : "JPG").tag(f)
                     }
                 }
-                if settings.model.defaultExportFormat == .jpg {
-                    Slider(value: $settings.model.jpgQuality, in: 0.4...1.0) {
-                        Text("JPG 품질: \(Int(settings.model.jpgQuality * 100))%")
+                if draftModel.defaultExportFormat == .jpg {
+                    Slider(value: $draftModel.jpgQuality, in: 0.4...1.0) {
+                        Text("JPG 품질: \(Int(draftModel.jpgQuality * 100))%")
                     }
                 }
             }
 
             Section("듀얼 모니터 캡처") {
-                Picker("해상도 처리", selection: $settings.model.dualMonitorMode) {
+                Picker("해상도 처리", selection: $draftModel.dualMonitorMode) {
                     ForEach(DualMonitorResolutionMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
@@ -152,43 +183,43 @@ struct SettingsView: View {
 
     private var watermarkTab: some View {
         Form {
-            Toggle("워터마크 자동 삽입 활성화", isOn: $settings.model.watermark.isEnabled)
-            Picker("유형", selection: $settings.model.watermark.type) {
+            Toggle("워터마크 자동 삽입 활성화", isOn: $draftModel.watermark.isEnabled)
+            Picker("유형", selection: $draftModel.watermark.type) {
                 ForEach(WatermarkType.allCases) { t in
                     Text(t.displayName).tag(t)
                 }
             }
             .pickerStyle(.segmented)
 
-            if settings.model.watermark.type == .text {
-                TextField("워터마크 문자", text: $settings.model.watermark.text)
-                Slider(value: $settings.model.watermark.fontSize, in: 10...72) {
-                    Text("글자 크기: \(Int(settings.model.watermark.fontSize))")
+            if draftModel.watermark.type == .text {
+                TextField("워터마크 문자", text: $draftModel.watermark.text)
+                Slider(value: $draftModel.watermark.fontSize, in: 10...72) {
+                    Text("글자 크기: \(Int(draftModel.watermark.fontSize))")
                 }
                 HStack {
                     Text("색상")
                     Spacer()
                     PhotoshopColorPickerButton(
-                        color: settings.model.watermark.textColor,
+                        color: draftModel.watermark.textColor,
                         supportsOpacity: true
                     ) { newColor in
-                        settings.model.watermark.textColor = newColor
+                        draftModel.watermark.textColor = newColor
                     }
                 }
             } else {
                 HStack {
-                    TextField("이미지 경로", text: $settings.model.watermark.imagePath)
+                    TextField("이미지 경로", text: $draftModel.watermark.imagePath)
                     Button("불러오기...") { pickWatermarkImage() }
                 }
-                Slider(value: $settings.model.watermark.imageScale, in: 0.05...0.5) {
-                    Text("크기 비율: \(Int(settings.model.watermark.imageScale * 100))%")
+                Slider(value: $draftModel.watermark.imageScale, in: 0.05...0.5) {
+                    Text("크기 비율: \(Int(draftModel.watermark.imageScale * 100))%")
                 }
             }
 
-            Slider(value: $settings.model.watermark.opacity, in: 0.1...1.0) {
-                Text("투명도: \(Int(settings.model.watermark.opacity * 100))%")
+            Slider(value: $draftModel.watermark.opacity, in: 0.1...1.0) {
+                Text("투명도: \(Int(draftModel.watermark.opacity * 100))%")
             }
-            Picker("위치", selection: $settings.model.watermark.position) {
+            Picker("위치", selection: $draftModel.watermark.position) {
                 Text("좌측 상단").tag(WatermarkPosition.topLeft)
                 Text("중앙 상단").tag(WatermarkPosition.topCenter)
                 Text("우측 상단").tag(WatermarkPosition.topRight)
@@ -199,11 +230,11 @@ struct SettingsView: View {
                 Text("중앙 하단").tag(WatermarkPosition.bottomCenter)
                 Text("우측 하단").tag(WatermarkPosition.bottomRight)
             }
-            Slider(value: $settings.model.watermark.marginX, in: -200...200) {
-                Text("가로 여백 (X): \(Int(settings.model.watermark.marginX))px")
+            Slider(value: $draftModel.watermark.marginX, in: -200...200) {
+                Text("가로 여백 (X): \(Int(draftModel.watermark.marginX))px")
             }
-            Slider(value: $settings.model.watermark.marginY, in: -200...200) {
-                Text("세로 여백 (Y): \(Int(settings.model.watermark.marginY))px")
+            Slider(value: $draftModel.watermark.marginY, in: -200...200) {
+                Text("세로 여백 (Y): \(Int(draftModel.watermark.marginY))px")
             }
         }
     }
@@ -248,7 +279,7 @@ struct SettingsView: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         if panel.runModal() == .OK, let url = panel.url {
-            settings.model.autoSaveFolder = url.path
+            draftModel.autoSaveFolder = url.path
         }
     }
 
@@ -256,14 +287,14 @@ struct SettingsView: View {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        if !settings.model.defaultProjectFolder.isEmpty {
-            let current = URL(fileURLWithPath: settings.model.defaultProjectFolder)
+        if !draftModel.defaultProjectFolder.isEmpty {
+            let current = URL(fileURLWithPath: draftModel.defaultProjectFolder)
             if FileManager.default.fileExists(atPath: current.path) {
                 panel.directoryURL = current
             }
         }
         if panel.runModal() == .OK, let url = panel.url {
-            settings.model.defaultProjectFolder = url.path
+            draftModel.defaultProjectFolder = url.path
         }
     }
 
@@ -271,7 +302,7 @@ struct SettingsView: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .svg]
         if panel.runModal() == .OK, let url = panel.url {
-            settings.model.watermark.imagePath = url.path
+            draftModel.watermark.imagePath = url.path
         }
     }
 }
