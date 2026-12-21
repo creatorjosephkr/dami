@@ -1399,7 +1399,7 @@ final class EditorViewModel: ObservableObject {
 
     @discardableResult
     func openProjectFromPanel() -> Bool {
-        guard let url = ProjectService.presentOpenPanel() else { return false }
+        guard let url = ProjectService.presentOpenPanel(settings: settings) else { return false }
         return openProject(from: url)
     }
 

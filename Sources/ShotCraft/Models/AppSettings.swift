@@ -13,6 +13,10 @@ final class AppSettings: ObservableObject {
             let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             return desktop?.path ?? NSHomeDirectory()
         }()
+        var defaultProjectFolder: String = {
+            let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            return desktop?.path ?? NSHomeDirectory()
+        }()
         var filenameTemplate: String = "Dami_yyyy-MM-dd_HH-mm-ss"
         var defaultExportFormat: ExportImageFormat = .png
         var jpgQuality: Double = 0.9
@@ -55,6 +59,7 @@ final class AppSettings: ObservableObject {
             autoSaveToFile = try c.decodeIfPresent(Bool.self, forKey: .autoSaveToFile) ?? false
             let defaultDesktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()
             autoSaveFolder = try c.decodeIfPresent(String.self, forKey: .autoSaveFolder) ?? defaultDesktop
+            defaultProjectFolder = try c.decodeIfPresent(String.self, forKey: .defaultProjectFolder) ?? defaultDesktop
             filenameTemplate = try c.decodeIfPresent(String.self, forKey: .filenameTemplate) ?? "Dami_yyyy-MM-dd_HH-mm-ss"
             defaultExportFormat = try c.decodeIfPresent(ExportImageFormat.self, forKey: .defaultExportFormat) ?? .png
             jpgQuality = try c.decodeIfPresent(Double.self, forKey: .jpgQuality) ?? 0.9

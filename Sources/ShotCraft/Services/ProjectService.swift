@@ -264,6 +264,16 @@ enum ProjectService {
         )
     }
 
+    private static func defaultProjectDirectoryURL(from settings: AppSettings) -> URL? {
+        let path = settings.model.defaultProjectFolder.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
     @MainActor
     static func presentSavePanel(
         settings: AppSettings,
@@ -277,6 +287,9 @@ enum ProjectService {
             panel.directoryURL = suggestedURL.deletingLastPathComponent()
             panel.nameFieldStringValue = suggestedURL.lastPathComponent
         } else {
+            if let dirURL = defaultProjectDirectoryURL(from: settings) {
+                panel.directoryURL = dirURL
+            }
             panel.nameFieldStringValue = settings.generateFilename(ext: fileExtension)
         }
 
@@ -288,12 +301,15 @@ enum ProjectService {
     }
 
     @MainActor
-    static func presentOpenPanel() -> URL? {
+    static func presentOpenPanel(settings: AppSettings = .shared) -> URL? {
         let panel = NSOpenPanel()
         panel.title = "프로젝트 열기"
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.damiProject]
+        if let dirURL = defaultProjectDirectoryURL(from: settings) {
+            panel.directoryURL = dirURL
+        }
         guard panel.runModal() == .OK else { return nil }
         return panel.url
     }

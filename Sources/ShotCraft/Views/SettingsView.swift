@@ -97,6 +97,10 @@ struct SettingsView: View {
                     TextField("저장 폴더", text: $settings.model.autoSaveFolder)
                     Button("선택...") { pickFolder() }
                 }
+                HStack {
+                    TextField("프로젝트 기본 폴더", text: $settings.model.defaultProjectFolder)
+                    Button("선택...") { pickProjectFolder() }
+                }
                 TextField("파일명 규칙", text: $settings.model.filenameTemplate)
                 Picker("기본 저장 형식", selection: $settings.model.defaultExportFormat) {
                     ForEach(ExportImageFormat.allCases) { f in
@@ -245,6 +249,21 @@ struct SettingsView: View {
         panel.canChooseFiles = false
         if panel.runModal() == .OK, let url = panel.url {
             settings.model.autoSaveFolder = url.path
+        }
+    }
+
+    private func pickProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        if !settings.model.defaultProjectFolder.isEmpty {
+            let current = URL(fileURLWithPath: settings.model.defaultProjectFolder)
+            if FileManager.default.fileExists(atPath: current.path) {
+                panel.directoryURL = current
+            }
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            settings.model.defaultProjectFolder = url.path
         }
     }
 
