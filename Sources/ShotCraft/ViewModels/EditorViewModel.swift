@@ -38,7 +38,15 @@ enum CaptureDelayOption: Int, Codable, CaseIterable, Identifiable {
 
 @MainActor
 final class EditorViewModel: ObservableObject {
-    @Published var document: CanvasDocument = .empty()
+    @Published var document: CanvasDocument = .empty() {
+        didSet {
+            if !isSuppressingDirtyTracking {
+                hasUnsavedProjectChanges = hasContent
+            }
+        }
+    }
+    @Published private(set) var hasUnsavedProjectChanges: Bool = false
+    private var isSuppressingDirtyTracking: Bool = false
     @Published var isEditorWindowVisible: Bool = false
     @Published var selectedTool: ToolKind = .select
     @Published var curvedArrowEditMode: CurvedArrowEditMode = .move
@@ -175,7 +183,8 @@ final class EditorViewModel: ObservableObject {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var hasContent: Bool { document.baseImage != nil || !document.layers.isEmpty }
-    var isAppendCaptureMode: Bool { isEditorWindowVisible && document.baseImage != nil }
+    var canAppendToCurrentCanvas: Bool { isEditorWindowVisible && document.baseImage != nil }
+    var isAppendCaptureMode: Bool { canAppendToCurrentCanvas }
 
     init() {
         refreshClipboardImageState(force: true)
@@ -251,7 +260,10 @@ final class EditorViewModel: ObservableObject {
     }
 
     func resetDocument() {
+        isSuppressingDirtyTracking = true
         document = .empty()
+        hasUnsavedProjectChanges = false
+        isSuppressingDirtyTracking = false
         currentProjectURL = nil
         selectedLayerIDs.removeAll()
         croppingLayerID = nil
@@ -265,6 +277,33 @@ final class EditorViewModel: ObservableObject {
         copiedLayers.removeAll()
         copiedLayersPasteboardChangeCount = nil
         statusMessage = ""
+    }
+
+    func confirmBeforeReplacingDocument() -> Bool {
+        guard hasContent && hasUnsavedProjectChanges else { return true }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if let projectURL = currentProjectURL {
+            alert.messageText = "현재 프로젝트를 저장하시겠습니까?"
+            alert.informativeText = "새 캡처를 진행하면 현재 프로젝트(\(projectURL.lastPathComponent))의 저장되지 않은 변경 사항이 사라집니다."
+        } else {
+            alert.messageText = "편집 중인 내용을 프로젝트로 저장하시겠습니까?"
+            alert.informativeText = "새 캡처를 진행하면 현재 편집 중인 내용이 사라집니다."
+        }
+        alert.addButton(withTitle: "프로젝트 저장 후 계속")
+        alert.addButton(withTitle: "저장 안 하고 계속")
+        alert.addButton(withTitle: "취소")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            return saveProject()
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
     }
 
     func confirmCloseEditor() -> Bool {
@@ -391,6 +430,9 @@ final class EditorViewModel: ObservableObject {
     }
 
     func startFullScreenCaptureFlow(append: Bool = false) {
+        if !append && !confirmBeforeReplacingDocument() {
+            return
+        }
         let delay = captureDelay.rawValue
         runAfterDelay(seconds: delay, label: "전체 화면 캡처") { [weak self] in
             self?.performFullScreenCaptureFlow(append: append)
@@ -464,6 +506,9 @@ final class EditorViewModel: ObservableObject {
     }
 
     func startRegionCapture(append: Bool = false) {
+        if !append && !confirmBeforeReplacingDocument() {
+            return
+        }
         let delay = captureDelay.rawValue
         runAfterDelay(seconds: delay, label: "영역 캡처") { [weak self] in
             self?.performRegionCapture(append: append)
@@ -514,6 +559,9 @@ final class EditorViewModel: ObservableObject {
     }
 
     func startWindowCapture(append: Bool = false) {
+        if !append && !confirmBeforeReplacingDocument() {
+            return
+        }
         let delay = captureDelay.rawValue
         runAfterDelay(seconds: delay, label: "창 캡처") { [weak self] in
             self?.performWindowCapture(append: append)
@@ -611,7 +659,10 @@ final class EditorViewModel: ObservableObject {
 
     // MARK: - Import External Image Layer
 
-    func importImageLayer() {
+    func importImageLayer(append: Bool = true) {
+        if !append && !confirmBeforeReplacingDocument() {
+            return
+        }
         let panel = NSOpenPanel()
         panel.title = "이미지 불러오기"
         panel.allowsMultipleSelection = false
@@ -621,10 +672,10 @@ final class EditorViewModel: ObservableObject {
         }
         panel.allowedContentTypes = types
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        importImage(from: url)
+        importImage(from: url, append: append)
     }
 
-    func importImage(from url: URL) {
+    func importImage(from url: URL, append: Bool = true) {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         guard let image = NSImage(contentsOf: url) else {
@@ -633,7 +684,7 @@ final class EditorViewModel: ObservableObject {
         }
 
         pushUndoSnapshot()
-        if document.baseImage == nil {
+        if !append || document.baseImage == nil {
             var newDoc = CanvasDocument(contentSize: image.size, baseImage: image)
             newDoc.baseShadow = settings.model.defaultWindowShadow
             newDoc.baseBorder = settings.model.defaultRegionBorder
@@ -641,6 +692,11 @@ final class EditorViewModel: ObservableObject {
             document = newDoc
             currentProjectURL = nil
             selectedLayerIDs.removeAll()
+            croppingLayerID = nil
+            resetCropInsets()
+            selectedTool = .select
+            curvedArrowEditMode = .move
+            nextStampNumber = 1
             zoom = 1.0
             centerCanvasTrigger += 1
             showStatus("이미지 파일을 열었습니다.")
@@ -670,6 +726,9 @@ final class EditorViewModel: ObservableObject {
         refreshClipboardImageState(force: true)
         guard let image = Self.readPasteboardImage() else {
             showStatus("클립보드에 이미지가 없습니다.")
+            return
+        }
+        if !append && !confirmBeforeReplacingDocument() {
             return
         }
 
@@ -1371,6 +1430,7 @@ final class EditorViewModel: ObservableObject {
                 to: url
             )
             currentProjectURL = url
+            hasUnsavedProjectChanges = false
             RecentProjectsStore.shared.record(
                 url: url,
                 document: document,
@@ -1407,7 +1467,10 @@ final class EditorViewModel: ObservableObject {
     func openProject(from url: URL) -> Bool {
         do {
             let loaded = try ProjectService.loadProject(from: url)
+            isSuppressingDirtyTracking = true
             document = loaded.document
+            hasUnsavedProjectChanges = false
+            isSuppressingDirtyTracking = false
             nextStampNumber = loaded.nextStampNumber
             currentProjectURL = url
             selectedLayerIDs.removeAll()

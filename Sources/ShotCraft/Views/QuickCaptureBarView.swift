@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 final class FloatingBarState: ObservableObject {
     @Published var isExpanded: Bool
+    @Published var isShiftPressed: Bool = false
     var onToggleRequested: (() -> Void)?
     var onCardSizeChanged: ((CGSize) -> Void)?
     var onUserDragged: (() -> Void)?
@@ -24,14 +25,18 @@ struct QuickCaptureBarView: View {
 
     private var theme: AppThemePalette { .current(settings.model.appTheme) }
     private var barBackgroundOpacity: Double {
-        min(max(settings.model.floatingBarBackgroundOpacity, 0.0), 1.0)
+        let value = settings.floatingBarPreview?.backgroundOpacity ?? settings.model.floatingBarBackgroundOpacity
+        return min(max(value, 0.0), 1.0)
     }
-    private var barBorderEnabled: Bool { settings.model.floatingBarBorderEnabled }
+    private var barBorderEnabled: Bool {
+        settings.floatingBarPreview?.borderEnabled ?? settings.model.floatingBarBorderEnabled
+    }
     private var barBorderWidth: CGFloat {
-        CGFloat(min(max(settings.model.floatingBarBorderWidth, 0.5), 6.0))
+        let value = settings.floatingBarPreview?.borderWidth ?? settings.model.floatingBarBorderWidth
+        return CGFloat(min(max(value, 0.5), 6.0))
     }
     private var barBorderColor: Color {
-        settings.model.floatingBarBorderColor.swiftUIColor
+        (settings.floatingBarPreview?.borderColor ?? settings.model.floatingBarBorderColor).swiftUIColor
     }
     private var outerBorderInset: CGFloat {
         (barBorderEnabled && barBorderWidth > 0) ? barBorderWidth : 0
@@ -42,13 +47,23 @@ struct QuickCaptureBarView: View {
             : Color(red: 0.91, green: 0.87, blue: 0.95)
     }
 
-    private var isAppendMode: Bool { viewModel.isAppendCaptureMode }
+    private var isAppendMode: Bool {
+        viewModel.canAppendToCurrentCanvas && barState.isShiftPressed
+    }
+
+    private var effectiveAppendMode: Bool {
+        viewModel.canAppendToCurrentCanvas && (barState.isShiftPressed || NSEvent.modifierFlags.contains(.shift))
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             dragGripHandle
 
             collapseToggleButton
+
+            if isAppendMode {
+                appendModeNotice
+            }
 
             if isExpanded {
                 timerControl
@@ -68,37 +83,43 @@ struct QuickCaptureBarView: View {
             barButton(
                 title: "전체 화면",
                 systemImage: "display",
-                tooltip: isAppendMode ? "현재 화면에 전체 화면 캡처 추가" : "전체 화면 캡처",
+                tooltip: isAppendMode
+                    ? "현재 화면에 전체 화면 캡처 추가"
+                    : (viewModel.canAppendToCurrentCanvas ? "전체 화면 캡처 (Shift: 현재 화면에 추가)" : "전체 화면 캡처"),
                 tooltipID: "fullscreen",
                 iconOnly: !isExpanded
             ) {
                 FloatingBarTooltipController.shared.hideAll()
                 onOpenEditorBind()
-                viewModel.startFullScreenCaptureFlow(append: isAppendMode)
+                viewModel.startFullScreenCaptureFlow(append: effectiveAppendMode)
             }
 
             barButton(
                 title: "영역",
                 systemImage: "viewfinder",
-                tooltip: isAppendMode ? "현재 화면에 영역 캡처 추가" : "선택한 영역을 캡처",
+                tooltip: isAppendMode
+                    ? "현재 화면에 영역 캡처 추가"
+                    : (viewModel.canAppendToCurrentCanvas ? "선택한 영역을 캡처 (Shift: 현재 화면에 추가)" : "선택한 영역을 캡처"),
                 tooltipID: "region",
                 iconOnly: !isExpanded
             ) {
                 FloatingBarTooltipController.shared.hideAll()
                 onOpenEditorBind()
-                viewModel.startRegionCapture(append: isAppendMode)
+                viewModel.startRegionCapture(append: effectiveAppendMode)
             }
 
             barButton(
                 title: "창",
                 systemImage: "macwindow",
-                tooltip: isAppendMode ? "현재 화면에 창 캡처 추가" : "선택한 창을 캡처",
+                tooltip: isAppendMode
+                    ? "현재 화면에 창 캡처 추가"
+                    : (viewModel.canAppendToCurrentCanvas ? "선택한 창을 캡처 (Shift: 현재 화면에 추가)" : "선택한 창을 캡처"),
                 tooltipID: "window",
                 iconOnly: !isExpanded
             ) {
                 FloatingBarTooltipController.shared.hideAll()
                 onOpenEditorBind()
-                viewModel.startWindowCapture(append: isAppendMode)
+                viewModel.startWindowCapture(append: effectiveAppendMode)
             }
 
             if isExpanded {
@@ -106,12 +127,14 @@ struct QuickCaptureBarView: View {
                     barButton(
                         title: "이미지 열기",
                         systemImage: "photo",
-                        tooltip: isAppendMode ? "현재 화면에 이미지 추가" : "이미지 파일 열기",
+                        tooltip: isAppendMode
+                            ? "현재 화면에 이미지 추가"
+                            : (viewModel.canAppendToCurrentCanvas ? "이미지 파일 열기 (Shift: 현재 화면에 추가)" : "이미지 파일 열기"),
                         tooltipID: "importImage"
                     ) {
                         FloatingBarTooltipController.shared.hideAll()
                         onOpenEditorBind()
-                        viewModel.importImageLayer()
+                        viewModel.importImageLayer(append: effectiveAppendMode)
                     }
 
                     barButton(
@@ -119,13 +142,15 @@ struct QuickCaptureBarView: View {
                         systemImage: "doc.on.clipboard",
                         tooltip: !viewModel.hasClipboardImage
                             ? "클립보드에 이미지가 없습니다"
-                            : (isAppendMode ? "현재 화면에 클립보드 이미지 추가" : "클립보드 이미지로 캔버스 만들기"),
+                            : (isAppendMode
+                                ? "현재 화면에 클립보드 이미지 추가"
+                                : (viewModel.canAppendToCurrentCanvas ? "클립보드 이미지로 캔버스 만들기 (Shift: 현재 화면에 추가)" : "클립보드 이미지로 캔버스 만들기")),
                         tooltipID: "clipboardImage",
                         isDisabled: !viewModel.hasClipboardImage
                     ) {
                         FloatingBarTooltipController.shared.hideAll()
                         onOpenEditorBind()
-                        viewModel.importClipboardImage(append: isAppendMode)
+                        viewModel.importClipboardImage(append: effectiveAppendMode)
                     }
 
                     barButton(
@@ -178,7 +203,12 @@ struct QuickCaptureBarView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(theme.coralAccent)
                             .frame(width: 34, height: 34)
-                            .background(theme.coralAccent.opacity(0.14))
+                            .background(
+                                ZStack {
+                                    opaqueButtonBackground
+                                    theme.coralAccent.opacity(0.14)
+                                }
+                            )
                             .cornerRadius(8)
                     }
                     .buttonStyle(.plain)
@@ -294,6 +324,23 @@ struct QuickCaptureBarView: View {
         }
         .buttonStyle(.plain)
         .floatingBarTooltip(isExpanded ? "플로팅 바 접기" : "플로팅 바 펼치기", id: "toggleExpand")
+    }
+
+    private var appendModeNotice: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "plus.rectangle.on.rectangle")
+                .font(.system(size: 11, weight: .semibold))
+            Text("현재 화면에 캡처하여 추가")
+                .font(.system(size: 11.5, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 9)
+        .frame(height: 34)
+        .background(theme.accent)
+        .cornerRadius(8)
+        .fixedSize()
     }
 
     private func onOpenEditorBind() {

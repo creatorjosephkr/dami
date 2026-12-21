@@ -193,7 +193,7 @@ struct InspectorView: View {
                 }
             }
             if props.kind == .polyline {
-                Text("⌘ 누른 채 클릭: 앵커 추가 · ⌘ 떼기: 완료\n앵커 드래그: 위치 이동 (⇧ 수직/수평)")
+                Text("⌘ 누른 채 클릭: 앵커 추가 · ⌘ 떼기: 완료\n앵커 드래그: 위치 이동 (⇧ 수평/수직/45°)")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

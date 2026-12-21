@@ -585,7 +585,7 @@ struct MainEditorView: View {
 }
 
 /// Lucide `route-arrow-right` icon (exact 24×24 vector geometry).
-private struct CurvedArrowToolIcon: View {
+struct CurvedArrowToolIcon: View {
     var body: some View {
         Canvas { context, size in
             let s = min(size.width, size.height) / 24.0
@@ -622,7 +622,7 @@ private struct CurvedArrowToolIcon: View {
 }
 
 /// Crisp vector icon for the Polyline (꺾은선) tool.
-private struct PolylineToolIcon: View {
+struct PolylineToolIcon: View {
     var body: some View {
         Canvas { context, size in
             let s = min(size.width, size.height) / 24.0

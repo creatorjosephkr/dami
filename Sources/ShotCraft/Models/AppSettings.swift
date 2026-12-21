@@ -80,9 +80,17 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    struct FloatingBarPreview: Equatable {
+        var backgroundOpacity: Double
+        var borderEnabled: Bool
+        var borderColor: CodableColor
+        var borderWidth: Double
+    }
+
     @Published var model: DataModel {
         didSet { save() }
     }
+    @Published var floatingBarPreview: FloatingBarPreview? = nil
 
     private init() {
         let migrationKey = "ShotCraft.Migration.RegionBorderCornerRadius31"

@@ -1590,7 +1590,7 @@ final class EditorCanvasNSView: NSView {
         guard shift else { return current }
         let dx = current.x - start.x
         let dy = current.y - start.y
-        if tool == .arrow {
+        if tool == .arrow || tool == .polyline {
             // Snap to horizontal, vertical, or 45-degree diagonal
             let len = hypot(dx, dy)
             guard len > 0.001 else { return current }
@@ -1601,7 +1601,7 @@ final class EditorCanvasNSView: NSView {
             let nx = abs(cosVal) < 1e-10 ? 0 : cosVal * len
             let ny = abs(sinVal) < 1e-10 ? 0 : sinVal * len
             return CGPoint(x: start.x + nx, y: start.y + ny)
-        } else if tool == .line || tool == .polyline || tool == .curvedArrow {
+        } else if tool == .line || tool == .curvedArrow {
             // Snap strictly to horizontal or vertical
             if abs(dx) >= abs(dy) {
                 return CGPoint(x: current.x, y: start.y)
@@ -1831,11 +1831,7 @@ final class EditorCanvasNSView: NSView {
                         refPt = nil
                     }
                     if let ref = refPt {
-                        if abs(rawCurrent.x - ref.x) >= abs(rawCurrent.y - ref.y) {
-                            targetPt = CGPoint(x: rawCurrent.x, y: ref.y)
-                        } else {
-                            targetPt = CGPoint(x: ref.x, y: rawCurrent.y)
-                        }
+                        targetPt = constrainedPoint(from: ref, to: rawCurrent, tool: .polyline, shift: true)
                     }
                 }
                 pts[anchorIdx] = targetPt
@@ -2608,8 +2604,17 @@ final class EditorCanvasNSView: NSView {
     }
 
     override func flagsChanged(with event: NSEvent) {
-        if !draftPolylinePoints.isEmpty && !event.modifierFlags.contains(.command) {
-            finishDraftPolyline()
+        if !draftPolylinePoints.isEmpty {
+            if !event.modifierFlags.contains(.command) {
+                finishDraftPolyline()
+            } else if let last = draftPolylinePoints.last, let winPt = window?.mouseLocationOutsideOfEventStream {
+                let p = convert(winPt, from: nil)
+                let rawPt = CGPoint(x: p.x / zoom, y: p.y / zoom)
+                hoverDocPoint = event.modifierFlags.contains(.shift)
+                    ? constrainedPoint(from: last, to: rawPt, tool: .polyline, shift: true)
+                    : rawPt
+                needsDisplay = true
+            }
         }
         super.flagsChanged(with: event)
     }

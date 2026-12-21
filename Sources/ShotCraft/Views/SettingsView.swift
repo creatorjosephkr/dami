@@ -26,6 +26,7 @@ struct SettingsView: View {
             HStack(spacing: 12) {
                 Spacer()
                 Button {
+                    settings.floatingBarPreview = nil
                     closeSettingsWindow()
                 } label: {
                     Text("닫기")
@@ -37,6 +38,7 @@ struct SettingsView: View {
 
                 Button {
                     settings.model = draftModel
+                    settings.floatingBarPreview = nil
                     applyThemeToAllWindows(draftModel.appTheme)
                     closeSettingsWindow()
                 } label: {
@@ -58,7 +60,24 @@ struct SettingsView: View {
         .tint(theme.accent)
         .onAppear {
             draftModel = settings.model
+            syncFloatingBarPreview()
         }
+        .onDisappear {
+            settings.floatingBarPreview = nil
+        }
+        .onChange(of: draftModel.floatingBarBackgroundOpacity) { _, _ in syncFloatingBarPreview() }
+        .onChange(of: draftModel.floatingBarBorderEnabled) { _, _ in syncFloatingBarPreview() }
+        .onChange(of: draftModel.floatingBarBorderColor) { _, _ in syncFloatingBarPreview() }
+        .onChange(of: draftModel.floatingBarBorderWidth) { _, _ in syncFloatingBarPreview() }
+    }
+
+    private func syncFloatingBarPreview() {
+        settings.floatingBarPreview = AppSettings.FloatingBarPreview(
+            backgroundOpacity: draftModel.floatingBarBackgroundOpacity,
+            borderEnabled: draftModel.floatingBarBorderEnabled,
+            borderColor: draftModel.floatingBarBorderColor,
+            borderWidth: draftModel.floatingBarBorderWidth
+        )
     }
 
     private func closeSettingsWindow() {
@@ -125,7 +144,7 @@ struct SettingsView: View {
                 Toggle("캡처 시 클립보드 자동 저장 (투명도 유지 PNG)", isOn: $draftModel.autoCopyToClipboard)
                 Toggle("캡처 시 파일 자동 저장", isOn: $draftModel.autoSaveToFile)
                 HStack {
-                    TextField("저장 폴더", text: $draftModel.autoSaveFolder)
+                    TextField("이미지 저장 폴더", text: $draftModel.autoSaveFolder)
                     Button("선택...") { pickFolder() }
                 }
                 HStack {

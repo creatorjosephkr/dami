@@ -20,6 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     private var isCaptureBarDockedToEditor: Bool = false
     private var barDockWorkItem: DispatchWorkItem?
     private var barFollowWorkItem: DispatchWorkItem?
+    private var localFlagsMonitor: Any?
+    private var globalFlagsMonitor: Any?
+    private var isShiftSizeTransition: Bool = false
     var barWindow: NSWindow?
 
     private enum BarHorizontalAnchor {
@@ -30,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     var openProjectWin: NSWindow?
     var settingsWindow: NSWindow?
     var sponsorWindow: NSWindow?
+    var shortcutsHelpWindow: NSWindow?
+    var toolsHelpWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -43,8 +48,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         viewModel.onProjectURLChanged = { [weak self] url in
             self?.updateEditorWindowTitle(for: url)
         }
+        installModifierKeyMonitors()
         showCaptureBar()
         UpdateChecker.shared.checkForUpdates(silent: true)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let local = localFlagsMonitor {
+            NSEvent.removeMonitor(local)
+            localFlagsMonitor = nil
+        }
+        if let global = globalFlagsMonitor {
+            NSEvent.removeMonitor(global)
+            globalFlagsMonitor = nil
+        }
+    }
+
+    private func installModifierKeyMonitors() {
+        let updateShift: (NSEvent.ModifierFlags) -> Void = { [weak self] flags in
+            guard let self else { return }
+            let pressed = flags.contains(.shift)
+            if self.barState.isShiftPressed != pressed {
+                self.isShiftSizeTransition = true
+                self.barState.isShiftPressed = pressed
+            }
+        }
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            Task { @MainActor in
+                updateShift(event.modifierFlags)
+            }
+            return event
+        }
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { event in
+            Task { @MainActor in
+                updateShift(event.modifierFlags)
+            }
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -231,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
                           !self.barState.isExpanded,
                           let win = self.barWindow,
                           let host = win.contentView else { return }
+                    self.barShrinkWorkItem = nil
                     self.applyCaptureBarWindowSize(self.barCollapsedSize, to: win, hosting: host, horizontalAnchor: .leading)
                 }
                 barShrinkWorkItem = work
@@ -244,11 +284,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
     private func handleCaptureBarCardSizeChanged(_ size: CGSize) {
         let rounded = NSSize(width: max(120, ceil(size.width)), height: max(48, ceil(size.height)))
+        let isShowingShiftNotice = viewModel.canAppendToCurrentCanvas && barState.isShiftPressed
+        let useLeadingAnchor = isShiftSizeTransition || isShowingShiftNotice || isCaptureBarDockedToEditor
+        isShiftSizeTransition = false
+        let anchor: BarHorizontalAnchor = useLeadingAnchor ? .leading : .center
+
         if barState.isExpanded {
-            barExpandedSize = rounded
+            if !isShowingShiftNotice {
+                barExpandedSize = rounded
+            }
             guard let window = barWindow, let hosting = window.contentView else { return }
             if Date() >= barExpandEndTime && barShrinkWorkItem == nil {
-                applyCaptureBarWindowSize(rounded, to: window, hosting: hosting, horizontalAnchor: .center)
+                applyCaptureBarWindowSize(rounded, to: window, hosting: hosting, horizontalAnchor: anchor)
             } else if rounded.width > window.frame.width + 0.5 || rounded.height > window.frame.height + 0.5 {
                 applyCaptureBarWindowSize(
                     NSSize(width: max(rounded.width, window.frame.width), height: max(rounded.height, window.frame.height)),
@@ -258,11 +305,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
                 )
             }
         } else {
-            barCollapsedSize = rounded
+            if !isShowingShiftNotice {
+                barCollapsedSize = rounded
+            }
             if let window = barWindow,
                let hosting = window.contentView,
                barShrinkWorkItem == nil {
-                applyCaptureBarWindowSize(rounded, to: window, hosting: hosting, horizontalAnchor: .center)
+                applyCaptureBarWindowSize(rounded, to: window, hosting: hosting, horizontalAnchor: anchor)
             }
         }
     }
@@ -528,6 +577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         )
         window.title = "담이 설정"
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
         window.contentView = hosting
         positionSettingsWindowBelowCaptureBar(window)
@@ -584,6 +634,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func openShortcutsHelpWindow() {
+        if let existing = shortcutsHelpWindow {
+            existing.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let helpView = ShortcutsHelpView { [weak self] in
+            self?.shortcutsHelpWindow?.close()
+        }
+        let hosting = NSHostingView(rootView: helpView)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 620),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "단축키 안내 — 담이 (Dami)"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
+        window.contentView = hosting
+        window.center()
+
+        shortcutsHelpWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func openToolsHelpWindow() {
+        if let existing = toolsHelpWindow {
+            existing.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let helpView = ToolsHelpView { [weak self] in
+            self?.toolsHelpWindow?.close()
+        }
+        let hosting = NSHostingView(rootView: helpView)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 660),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "도구 설명 — 담이 (Dami)"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
+        window.contentView = hosting
+        window.center()
+
+        toolsHelpWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === editorWindow {
             let shouldClose = viewModel.confirmCloseEditor()
@@ -620,7 +730,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     }
 
     func windowWillClose(_ notification: Notification) {
-        if let win = notification.object as? NSWindow, win === editorWindow {
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            AppSettings.shared.floatingBarPreview = nil
+        } else if let win = notification.object as? NSWindow, win === editorWindow {
             viewModel.isEditorWindowVisible = false
             isCaptureBarDockedToEditor = false
             barDockWorkItem?.cancel()
@@ -770,6 +882,14 @@ struct ShotCraftApp: App {
                     }
                 }
                 .keyboardShortcut("a", modifiers: .command)
+            }
+            CommandGroup(replacing: .help) {
+                Button("단축키 안내...") {
+                    appDelegate.openShortcutsHelpWindow()
+                }
+                Button("도구 설명...") {
+                    appDelegate.openToolsHelpWindow()
+                }
             }
         }
     }
