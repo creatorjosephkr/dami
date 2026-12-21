@@ -21,7 +21,29 @@ final class AppSettings: ObservableObject {
         var defaultWindowShadow: ShadowStyle = .default
         var defaultRegionBorder: BorderStyle = .regionDefault
         var canvasBackground: CanvasBackgroundMode = .white
+        static let defaultFloatingBarBorderColor = CodableColor(
+            red: 171.0 / 255.0,
+            green: 110.0 / 255.0,
+            blue: 232.0 / 255.0,
+            alpha: 1.0
+        )
+        static let defaultFavoriteColors: [CodableColor] = [
+            CodableColor(red: 0.94, green: 0.27, blue: 0.27),
+            CodableColor(red: 0.98, green: 0.45, blue: 0.09),
+            CodableColor(red: 0.98, green: 0.80, blue: 0.08),
+            CodableColor(red: 0.13, green: 0.77, blue: 0.37),
+            CodableColor(red: 0.23, green: 0.51, blue: 0.96),
+            CodableColor(red: 0.54, green: 0.39, blue: 0.86),
+            CodableColor(red: 0.00, green: 0.00, blue: 0.00),
+            CodableColor(red: 1.00, green: 1.00, blue: 1.00)
+        ]
+
         var appTheme: AppThemeMode = .dami
+        var floatingBarBackgroundOpacity: Double = 0.65
+        var floatingBarBorderEnabled: Bool = true
+        var floatingBarBorderColor: CodableColor = defaultFloatingBarBorderColor
+        var floatingBarBorderWidth: Double = 1.0
+        var favoriteColors: [CodableColor] = defaultFavoriteColors
         var watermark: WatermarkConfig = .default
         var defaultStampSize: Double = 44
 
@@ -42,6 +64,12 @@ final class AppSettings: ObservableObject {
             defaultRegionBorder = try c.decodeIfPresent(BorderStyle.self, forKey: .defaultRegionBorder) ?? .regionDefault
             canvasBackground = try c.decodeIfPresent(CanvasBackgroundMode.self, forKey: .canvasBackground) ?? .white
             appTheme = try c.decodeIfPresent(AppThemeMode.self, forKey: .appTheme) ?? .dami
+            floatingBarBackgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .floatingBarBackgroundOpacity) ?? 0.65
+            floatingBarBorderEnabled = try c.decodeIfPresent(Bool.self, forKey: .floatingBarBorderEnabled) ?? true
+            floatingBarBorderColor = try c.decodeIfPresent(CodableColor.self, forKey: .floatingBarBorderColor)
+                ?? Self.defaultFloatingBarBorderColor
+            floatingBarBorderWidth = try c.decodeIfPresent(Double.self, forKey: .floatingBarBorderWidth) ?? 1.0
+            favoriteColors = try c.decodeIfPresent([CodableColor].self, forKey: .favoriteColors) ?? Self.defaultFavoriteColors
             watermark = try c.decodeIfPresent(WatermarkConfig.self, forKey: .watermark) ?? .default
             defaultStampSize = try c.decodeIfPresent(Double.self, forKey: .defaultStampSize) ?? 44
         }
@@ -53,20 +81,32 @@ final class AppSettings: ObservableObject {
 
     private init() {
         let migrationKey = "ShotCraft.Migration.RegionBorderCornerRadius31"
+        let floatingBarMigrationKey = "ShotCraft.Migration.FloatingBarDefaultsAB6EE8"
         if let data = defaults.data(forKey: key),
            var decoded = try? JSONDecoder().decode(DataModel.self, from: data) {
+            var didMigrate = false
             if !defaults.bool(forKey: migrationKey) {
                 if decoded.defaultRegionBorder.cornerRadius == 18 {
                     decoded.defaultRegionBorder.cornerRadius = 31
                 }
                 defaults.set(true, forKey: migrationKey)
-                self.model = decoded
+                didMigrate = true
+            }
+            if !defaults.bool(forKey: floatingBarMigrationKey) {
+                decoded.floatingBarBorderEnabled = true
+                decoded.floatingBarBorderColor = DataModel.defaultFloatingBarBorderColor
+                decoded.floatingBarBorderWidth = 1.0
+                decoded.floatingBarBackgroundOpacity = 0.65
+                defaults.set(true, forKey: floatingBarMigrationKey)
+                didMigrate = true
+            }
+            self.model = decoded
+            if didMigrate {
                 save()
-            } else {
-                self.model = decoded
             }
         } else {
             defaults.set(true, forKey: migrationKey)
+            defaults.set(true, forKey: floatingBarMigrationKey)
             self.model = DataModel()
         }
     }
@@ -75,6 +115,18 @@ final class AppSettings: ObservableObject {
         if let data = try? JSONEncoder().encode(model) {
             defaults.set(data, forKey: key)
         }
+    }
+
+    func addFavoriteColor(_ color: CodableColor) {
+        guard !model.favoriteColors.contains(where: { $0.approximatelyEquals(color, includeAlpha: true) }) else {
+            return
+        }
+        model.favoriteColors.append(color)
+    }
+
+    func removeFavoriteColor(at index: Int) {
+        guard model.favoriteColors.indices.contains(index) else { return }
+        model.favoriteColors.remove(at: index)
     }
 
     func generateFilename(ext: String) -> String {

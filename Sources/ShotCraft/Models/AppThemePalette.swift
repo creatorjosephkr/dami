@@ -109,23 +109,11 @@ struct AppThemePalette {
             : Color(red: 0.82, green: 0.76, blue: 0.89)
     }
 
-    /// Subtle pastel bar gradient matching Dami icon background
+    /// Solid bar background matching Dami icon theme
     var barBackground: some View {
-        Group {
-            if isDark {
-                Color(nsColor: .windowBackgroundColor)
-            } else {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.93, green: 0.89, blue: 0.98), // soft lavender
-                        Color(red: 0.99, green: 0.93, blue: 0.92), // soft blush peach
-                        Color(red: 0.91, green: 0.94, blue: 0.99)  // soft sky blue
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
-        }
+        isDark
+            ? Color(red: 0.11, green: 0.11, blue: 0.13)
+            : Color(red: 0.78, green: 0.70, blue: 0.92)
     }
 
     /// Subtle empty-state backdrop gradient matching Dami icon

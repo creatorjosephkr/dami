@@ -31,7 +31,7 @@ struct SettingsView: View {
                 .buttonStyle(.borderedProminent)
             }
         }
-        .frame(width: 520, height: 470)
+        .frame(width: 520, height: 600)
         .padding()
         .background(theme.windowBackground)
         .background(AccentScrollApplier(accentColor: theme.accent))
@@ -57,6 +57,37 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+            }
+
+            Section("플로팅 바") {
+                Slider(value: $settings.model.floatingBarBackgroundOpacity, in: 0.0...1.0, step: 0.05) {
+                    Text("배경 투명도: \(Int((settings.model.floatingBarBackgroundOpacity * 100).rounded()))%")
+                }
+                Text("배경 박스와 테두리에 적용되며 버튼은 선명하게 유지됩니다.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Toggle("테두리 표시", isOn: $settings.model.floatingBarBorderEnabled)
+                if settings.model.floatingBarBorderEnabled {
+                    HStack {
+                        Text("테두리 색상")
+                        Spacer()
+                        PhotoshopColorPickerButton(
+                            color: settings.model.floatingBarBorderColor,
+                            supportsOpacity: true
+                        ) { newColor in
+                            settings.model.floatingBarBorderColor = newColor
+                        }
+                        Button("기본색 복원") {
+                            settings.model.floatingBarBorderColor = AppSettings.DataModel.defaultFloatingBarBorderColor
+                        }
+                        .controlSize(.small)
+                        .disabled(settings.model.floatingBarBorderColor == AppSettings.DataModel.defaultFloatingBarBorderColor)
+                    }
+                    Slider(value: $settings.model.floatingBarBorderWidth, in: 0.5...6.0, step: 0.5) {
+                        Text("테두리 두께: \(String(format: "%.1f", settings.model.floatingBarBorderWidth))px")
+                    }
+                }
             }
 
             Section("저장 및 클립보드") {
@@ -130,10 +161,16 @@ struct SettingsView: View {
                 Slider(value: $settings.model.watermark.fontSize, in: 10...72) {
                     Text("글자 크기: \(Int(settings.model.watermark.fontSize))")
                 }
-                ColorPicker("색상", selection: Binding(
-                    get: { settings.model.watermark.textColor.swiftUIColor },
-                    set: { settings.model.watermark.textColor = CodableColor(NSColor($0)) }
-                ))
+                HStack {
+                    Text("색상")
+                    Spacer()
+                    PhotoshopColorPickerButton(
+                        color: settings.model.watermark.textColor,
+                        supportsOpacity: true
+                    ) { newColor in
+                        settings.model.watermark.textColor = newColor
+                    }
+                }
             } else {
                 HStack {
                     TextField("이미지 경로", text: $settings.model.watermark.imagePath)

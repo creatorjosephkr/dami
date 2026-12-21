@@ -881,11 +881,7 @@ struct InspectorView: View {
         HStack {
             Text(title)
             Spacer()
-            ColorPicker("", selection: Binding(
-                get: { color.swiftUIColor },
-                set: { c in onChange(CodableColor(NSColor(c))) }
-            ), supportsOpacity: true)
-            .labelsHidden()
+            PhotoshopColorPickerButton(color: color, supportsOpacity: true, onChange: onChange)
         }
     }
 

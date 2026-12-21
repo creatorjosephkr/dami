@@ -8,7 +8,20 @@ private final class FloatingBarPanel: NSPanel {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
     let viewModel = EditorViewModel()
+    let barState = FloatingBarState(isExpanded: false)
+    private var barExpandedSize: NSSize = NSSize(width: 820, height: 50)
+    private var barCollapsedSize: NSSize = NSSize(width: 190, height: 50)
+    private var barShrinkWorkItem: DispatchWorkItem?
+    private var barExpandEndTime: Date = .distantPast
+    private var barAnimationGeneration: Int = 0
+    private var barLogicalCenterX: CGFloat?
+    private var barLogicalCenterY: CGFloat?
     var barWindow: NSWindow?
+
+    private enum BarHorizontalAnchor {
+        case leading
+        case center
+    }
     var editorWindow: NSWindow?
     var settingsWindow: NSWindow?
     var sponsorWindow: NSWindow?
@@ -58,8 +71,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             return
         }
 
+        let measureExpanded = NSHostingView(rootView: QuickCaptureBarView(
+            viewModel: viewModel,
+            barState: FloatingBarState(isExpanded: true),
+            onOpenEditor: {},
+            onOpenSettings: {}
+        ))
+        measureExpanded.layoutSubtreeIfNeeded()
+        let expandedFit = measureExpanded.fittingSize
+        barExpandedSize = NSSize(width: max(320, ceil(expandedFit.width)), height: max(48, ceil(expandedFit.height)))
+
+        let measureCollapsed = NSHostingView(rootView: QuickCaptureBarView(
+            viewModel: viewModel,
+            barState: FloatingBarState(isExpanded: false),
+            onOpenEditor: {},
+            onOpenSettings: {}
+        ))
+        measureCollapsed.layoutSubtreeIfNeeded()
+        let collapsedFit = measureCollapsed.fittingSize
+        barCollapsedSize = NSSize(width: max(120, ceil(collapsedFit.width)), height: max(48, ceil(collapsedFit.height)))
+
+        barState.isExpanded = false
+        barState.onToggleRequested = { [weak self] in
+            self?.toggleCaptureBarExpansion()
+        }
+        barState.onCardSizeChanged = { [weak self] size in
+            self?.handleCaptureBarCardSizeChanged(size)
+        }
+        barState.onUserDragged = { [weak self] in
+            if let frame = self?.barWindow?.frame {
+                self?.barLogicalCenterX = frame.midX
+                self?.barLogicalCenterY = frame.midY
+            }
+        }
+
         let barView = QuickCaptureBarView(
             viewModel: viewModel,
+            barState: barState,
             onOpenEditor: { [weak self] in
                 self?.openEditorWindow()
             },
@@ -68,19 +116,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             }
         )
         let hosting = NSHostingView(rootView: barView)
-        let fit = hosting.fittingSize
-        let barSize = NSSize(width: max(320, fit.width), height: max(48, fit.height))
-        hosting.setFrameSize(barSize)
+        hosting.sizingOptions = []
+        let initialSize = barCollapsedSize
+        hosting.setFrameSize(initialSize)
 
         let window = FloatingBarPanel(
-            contentRect: NSRect(origin: .zero, size: barSize),
+            contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
             defer: false
         )
         window.title = "빠른 캡처 바"
         window.hidesOnDeactivate = false
-        window.isMovableByWindowBackground = true
+        window.isMovableByWindowBackground = false
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.backgroundColor = .clear
@@ -90,16 +138,143 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let vf = screen.visibleFrame
-            let x = vf.midX - barSize.width / 2
-            let y = vf.maxY - barSize.height - 28
+            // Position left edge so the bar lands centered once expanded on launch
+            let x = max(vf.minX, vf.midX - barExpandedSize.width / 2)
+            let y = vf.maxY - initialSize.height - 28
             window.setFrameOrigin(NSPoint(x: x, y: y))
         } else {
             window.center()
         }
+        barLogicalCenterX = window.frame.midX
+        barLogicalCenterY = window.frame.midY
 
         barWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+
+        // Smoothly expand from collapsed state on initial app launch
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+            guard let self, self.barWindow != nil, !self.barState.isExpanded else { return }
+            self.setCaptureBarExpanded(true, animated: true)
+        }
+    }
+
+    private func toggleCaptureBarExpansion() {
+        setCaptureBarExpanded(!barState.isExpanded, animated: true)
+    }
+
+    private func setCaptureBarExpanded(_ expand: Bool, animated: Bool) {
+        guard let window = barWindow,
+              let hosting = window.contentView else { return }
+
+        barShrinkWorkItem?.cancel()
+        barShrinkWorkItem = nil
+        barAnimationGeneration += 1
+        let gen = barAnimationGeneration
+
+        if expand {
+            // Widen panel before SwiftUI animation so the expanding bar never clips
+            let targetSize = NSSize(
+                width: max(window.frame.width, barExpandedSize.width),
+                height: max(barExpandedSize.height, barCollapsedSize.height)
+            )
+            applyCaptureBarWindowSize(targetSize, to: window, hosting: hosting, horizontalAnchor: .leading)
+
+            if animated {
+                barExpandEndTime = Date().addingTimeInterval(0.48)
+                withAnimation(.timingCurve(0.42, 0.0, 0.22, 1.0, duration: 0.42)) {
+                    barState.isExpanded = true
+                }
+            } else {
+                barExpandEndTime = .distantPast
+                barState.isExpanded = true
+            }
+        } else {
+            let collapseDuration = 0.34
+            if animated {
+                withAnimation(.timingCurve(0.42, 0.0, 0.22, 1.0, duration: collapseDuration)) {
+                    barState.isExpanded = false
+                }
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self,
+                          self.barAnimationGeneration == gen,
+                          !self.barState.isExpanded,
+                          let win = self.barWindow,
+                          let host = win.contentView else { return }
+                    self.applyCaptureBarWindowSize(self.barCollapsedSize, to: win, hosting: host, horizontalAnchor: .leading)
+                }
+                barShrinkWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + collapseDuration + 0.05, execute: work)
+            } else {
+                barState.isExpanded = false
+                applyCaptureBarWindowSize(barCollapsedSize, to: window, hosting: hosting, horizontalAnchor: .leading)
+            }
+        }
+    }
+
+    private func handleCaptureBarCardSizeChanged(_ size: CGSize) {
+        let rounded = NSSize(width: max(120, ceil(size.width)), height: max(48, ceil(size.height)))
+        if barState.isExpanded {
+            barExpandedSize = rounded
+            guard let window = barWindow, let hosting = window.contentView else { return }
+            if Date() >= barExpandEndTime && barShrinkWorkItem == nil {
+                applyCaptureBarWindowSize(rounded, to: window, hosting: hosting, horizontalAnchor: .center)
+            } else if rounded.width > window.frame.width + 0.5 || rounded.height > window.frame.height + 0.5 {
+                applyCaptureBarWindowSize(
+                    NSSize(width: max(rounded.width, window.frame.width), height: max(rounded.height, window.frame.height)),
+                    to: window,
+                    hosting: hosting,
+                    horizontalAnchor: .leading
+                )
+            }
+        } else {
+            barCollapsedSize = rounded
+            if let window = barWindow,
+               let hosting = window.contentView,
+               barShrinkWorkItem == nil {
+                applyCaptureBarWindowSize(rounded, to: window, hosting: hosting, horizontalAnchor: .center)
+            }
+        }
+    }
+
+    private func applyCaptureBarWindowSize(
+        _ rawSize: NSSize,
+        to window: NSWindow,
+        hosting: NSView,
+        horizontalAnchor: BarHorizontalAnchor
+    ) {
+        let evenWidth = CGFloat((Int(ceil(rawSize.width)) + 1) & ~1)
+        let evenHeight = CGFloat((Int(ceil(rawSize.height)) + 1) & ~1)
+        let newSize = NSSize(width: evenWidth, height: evenHeight)
+        let oldFrame = window.frame
+        guard abs(oldFrame.width - newSize.width) > 0.5 || abs(oldFrame.height - newSize.height) > 0.5 else {
+            return
+        }
+
+        let anchorCenterX = barLogicalCenterX ?? oldFrame.midX
+        let anchorCenterY = barLogicalCenterY ?? oldFrame.midY
+        hosting.setFrameSize(newSize)
+        var newX: CGFloat
+        switch horizontalAnchor {
+        case .leading:
+            newX = oldFrame.minX
+        case .center:
+            newX = (anchorCenterX - newSize.width / 2).rounded()
+        }
+        let newY = (anchorCenterY - newSize.height / 2).rounded()
+        if let vf = (window.screen ?? NSScreen.main)?.visibleFrame {
+            if newX + newSize.width > vf.maxX {
+                newX = max(vf.minX, vf.maxX - newSize.width)
+            }
+            if newX < vf.minX {
+                newX = vf.minX
+            }
+        }
+        let newFrame = NSRect(origin: NSPoint(x: newX, y: newY), size: newSize)
+        window.setFrame(newFrame, display: true, animate: false)
+        if horizontalAnchor == .leading {
+            barLogicalCenterX = newFrame.midX
+        }
     }
 
     func openEditorWindow() {
@@ -148,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         let hosting = NSHostingView(rootView: settingsView)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 630),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false

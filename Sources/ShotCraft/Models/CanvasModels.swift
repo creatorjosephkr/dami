@@ -31,6 +31,68 @@ struct CodableColor: Codable, Equatable, Hashable {
         self.alpha = Double(c.alphaComponent)
     }
 
+    init(hue: Double, saturation: Double, brightness: Double, alpha: Double = 1.0) {
+        let ns = NSColor(
+            hue: CGFloat(min(max(hue, 0), 1)),
+            saturation: CGFloat(min(max(saturation, 0), 1)),
+            brightness: CGFloat(min(max(brightness, 0), 1)),
+            alpha: CGFloat(min(max(alpha, 0), 1))
+        )
+        self.init(ns)
+    }
+
+    init?(hex: String, alpha: Double? = nil) {
+        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        if cleaned.count == 3 {
+            cleaned = cleaned.map { "\($0)\($0)" }.joined()
+        }
+        guard cleaned.count == 6 || cleaned.count == 8,
+              let value = UInt64(cleaned, radix: 16) else {
+            return nil
+        }
+        if cleaned.count == 6 {
+            self.red = Double((value >> 16) & 0xFF) / 255.0
+            self.green = Double((value >> 8) & 0xFF) / 255.0
+            self.blue = Double(value & 0xFF) / 255.0
+            self.alpha = min(max(alpha ?? 1.0, 0.0), 1.0)
+        } else {
+            self.red = Double((value >> 24) & 0xFF) / 255.0
+            self.green = Double((value >> 16) & 0xFF) / 255.0
+            self.blue = Double((value >> 8) & 0xFF) / 255.0
+            self.alpha = alpha.map { min(max($0, 0.0), 1.0) } ?? (Double(value & 0xFF) / 255.0)
+        }
+    }
+
+    var hexString: String {
+        let r = Int((min(max(red, 0), 1) * 255.0).rounded())
+        let g = Int((min(max(green, 0), 1) * 255.0).rounded())
+        let b = Int((min(max(blue, 0), 1) * 255.0).rounded())
+        return String(format: "#%02X%02X%02X", r, g, b)
+    }
+
+    var hexDigits: String {
+        String(hexString.dropFirst())
+    }
+
+    var hsb: (hue: Double, saturation: Double, brightness: Double) {
+        let c = nsColor.usingColorSpace(.sRGB) ?? .black
+        var h: CGFloat = 0
+        var s: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        c.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        return (Double(h), Double(s), Double(b))
+    }
+
+    func approximatelyEquals(_ other: CodableColor, includeAlpha: Bool = true) -> Bool {
+        let rgbSame = hexString == other.hexString
+        guard includeAlpha else { return rgbSame }
+        return rgbSame && abs(alpha - other.alpha) < 0.01
+    }
+
     var nsColor: NSColor {
         NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
     }

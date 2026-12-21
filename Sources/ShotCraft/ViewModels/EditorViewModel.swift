@@ -95,6 +95,11 @@ final class EditorViewModel: ObservableObject {
     private var countdownTask: Task<Void, Never>?
     private var countdownOverlay: CaptureCountdownOverlayController?
 
+    // Clipboard image availability
+    @Published private(set) var hasClipboardImage: Bool = false
+    private var lastPasteboardChangeCount: Int = -1
+    private var pasteboardMonitorTimer: Timer?
+
     // Undo / Redo stacks
     private var undoStack: [CanvasDocument] = []
     private var redoStack: [CanvasDocument] = []
@@ -124,6 +129,79 @@ final class EditorViewModel: ObservableObject {
     var canRedo: Bool { !redoStack.isEmpty }
     var hasContent: Bool { document.baseImage != nil || !document.layers.isEmpty }
     var isAppendCaptureMode: Bool { isEditorWindowVisible && document.baseImage != nil }
+
+    init() {
+        refreshClipboardImageState(force: true)
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshClipboardImageState()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pasteboardMonitorTimer = timer
+    }
+
+    func refreshClipboardImageState(force: Bool = false) {
+        let pb = NSPasteboard.general
+        let count = pb.changeCount
+        guard force || count != lastPasteboardChangeCount else { return }
+        lastPasteboardChangeCount = count
+        let available = Self.pasteboardHasImage(pb)
+        if hasClipboardImage != available {
+            hasClipboardImage = available
+        }
+    }
+
+    private static let directImagePasteboardTypes: [NSPasteboard.PasteboardType] = [
+        .png,
+        .tiff,
+        NSPasteboard.PasteboardType(UTType.jpeg.identifier),
+        NSPasteboard.PasteboardType(UTType.gif.identifier),
+        NSPasteboard.PasteboardType(UTType.heic.identifier),
+        NSPasteboard.PasteboardType(UTType.webP.identifier),
+        NSPasteboard.PasteboardType(UTType.bmp.identifier)
+    ]
+
+    private static func pasteboardHasImage(_ pasteboard: NSPasteboard = .general) -> Bool {
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            if urls.contains(where: { url in
+                guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+                return type.conforms(to: .image)
+            }) {
+                return true
+            }
+            return pasteboard.availableType(from: [.png]) != nil
+        }
+        return pasteboard.availableType(from: directImagePasteboardTypes) != nil
+    }
+
+    private static func readPasteboardImage(_ pasteboard: NSPasteboard = .general) -> NSImage? {
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            for url in urls {
+                if let type = UTType(filenameExtension: url.pathExtension),
+                   type.conforms(to: .image),
+                   let image = NSImage(contentsOf: url),
+                   image.size.width > 0, image.size.height > 0 {
+                    return image
+                }
+            }
+            if pasteboard.availableType(from: [.png]) != nil,
+               let image = NSImage(pasteboard: pasteboard),
+               image.size.width > 0, image.size.height > 0 {
+                return image
+            }
+            return nil
+        }
+
+        guard pasteboard.availableType(from: directImagePasteboardTypes) != nil,
+              let image = NSImage(pasteboard: pasteboard),
+              image.size.width > 0, image.size.height > 0 else {
+            return nil
+        }
+        return image
+    }
 
     func resetDocument() {
         document = .empty()
@@ -536,6 +614,52 @@ final class EditorViewModel: ObservableObject {
             selectedLayerIDs = [layer.id]
             selectedTool = .select
             showStatus("이미지를 캔버스에 추가했습니다.")
+        }
+        onRequestShowEditor?()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func importClipboardImage(append: Bool = false) {
+        refreshClipboardImageState(force: true)
+        guard let image = Self.readPasteboardImage() else {
+            showStatus("클립보드에 이미지가 없습니다.")
+            return
+        }
+
+        pushUndoSnapshot()
+        if append && document.baseImage != nil {
+            let baseW = document.contentSize.width > 0 ? document.contentSize.width : 800
+            let targetW = min(image.size.width, baseW * 0.65)
+            let ratio = image.size.height / max(1, image.size.width)
+            let size = CGSize(width: max(40, targetW), height: max(40, targetW * ratio))
+            let origin = CGPoint(
+                x: document.canvasSize.width / 2 - size.width / 2,
+                y: document.canvasSize.height / 2 - size.height / 2
+            )
+            let layer = CanvasLayer(
+                frame: CGRect(origin: origin, size: size),
+                content: .image(image, border: .none, shadow: .none)
+            )
+            document.layers.append(layer)
+            selectedLayerIDs = [layer.id]
+            selectedTool = .select
+            showStatus("클립보드 이미지를 캔버스에 추가했습니다.")
+        } else {
+            var newDoc = CanvasDocument(contentSize: image.size, baseImage: image)
+            newDoc.baseShadow = settings.model.defaultWindowShadow
+            newDoc.baseBorder = settings.model.defaultRegionBorder
+            newDoc.showWatermark = false
+            document = newDoc
+            currentProjectURL = nil
+            selectedLayerIDs.removeAll()
+            croppingLayerID = nil
+            resetCropInsets()
+            selectedTool = .select
+            curvedArrowEditMode = .move
+            nextStampNumber = 1
+            zoom = 1.0
+            centerCanvasTrigger += 1
+            showStatus("클립보드 이미지로 캔버스를 만들었습니다.")
         }
         onRequestShowEditor?()
         NSApp.activate(ignoringOtherApps: true)
