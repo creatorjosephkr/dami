@@ -147,11 +147,18 @@ enum CanvasRenderer {
 
         case .mosaic(let props):
             if let snapshot = snapshotProvider?() {
-                drawMosaic(props, in: layer.frame, sourceCG: snapshot, canvasSize: canvasSize ?? CGSize(width: snapshot.width, height: snapshot.height), cg: cg)
+                drawMosaic(props, in: layer.frame, controlPoints: layer.controlPoints, sourceCG: snapshot, canvasSize: canvasSize ?? CGSize(width: snapshot.width, height: snapshot.height), cg: cg)
             } else {
                 // Lightweight preview placeholder if no snapshot available
                 cg.setFillColor(NSColor.systemGray.withAlphaComponent(0.35).cgColor)
-                if props.isEllipse {
+                if let pts = layer.controlPoints, pts.count >= 3 {
+                    cg.move(to: pts[0])
+                    for p in pts.dropFirst() {
+                        cg.addLine(to: p)
+                    }
+                    cg.closePath()
+                    cg.fillPath()
+                } else if props.isEllipse {
                     cg.fillEllipse(in: layer.frame)
                 } else {
                     cg.fill(layer.frame)
@@ -815,16 +822,7 @@ enum CanvasRenderer {
             cg.strokePath()
 
         case .arrowRight:
-            cg.setFillColor(props.color.cgColor)
-            cg.move(to: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.32))
-            cg.addLine(to: CGPoint(x: rect.minX + rect.width * 0.58, y: rect.minY + rect.height * 0.32))
-            cg.addLine(to: CGPoint(x: rect.minX + rect.width * 0.58, y: rect.minY + rect.height * 0.12))
-            cg.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-            cg.addLine(to: CGPoint(x: rect.minX + rect.width * 0.58, y: rect.maxY - rect.height * 0.12))
-            cg.addLine(to: CGPoint(x: rect.minX + rect.width * 0.58, y: rect.minY + rect.height * 0.68))
-            cg.addLine(to: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.68))
-            cg.closePath()
-            cg.fillPath()
+            drawArrowStamp(props, in: rect, cg: cg)
 
         case .pin:
             cg.setFillColor(props.color.cgColor)
@@ -859,6 +857,128 @@ enum CanvasRenderer {
         }
 
         cg.restoreGState()
+    }
+
+    private static func drawArrowStamp(_ props: StampProperties, in rect: CGRect, cg: CGContext) {
+        let minSide = min(rect.width, rect.height)
+        let x0 = rect.minX
+        let y0 = rect.minY
+        let w = rect.width
+        let h = rect.height
+
+        switch props.arrowStyle {
+        case .classic:
+            cg.setFillColor(props.color.cgColor)
+            cg.move(to: CGPoint(x: x0, y: y0 + h * 0.32))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.58, y: y0 + h * 0.32))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.58, y: y0 + h * 0.12))
+            cg.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.58, y: rect.maxY - h * 0.12))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.58, y: y0 + h * 0.68))
+            cg.addLine(to: CGPoint(x: x0, y: y0 + h * 0.68))
+            cg.closePath()
+            cg.fillPath()
+
+        case .notched:
+            cg.setFillColor(props.color.cgColor)
+            cg.move(to: CGPoint(x: x0 + w * 0.04, y: y0 + h * 0.24))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.56, y: y0 + h * 0.24))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.48, y: y0 + h * 0.08))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.98, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.48, y: y0 + h * 0.92))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.56, y: y0 + h * 0.76))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.04, y: y0 + h * 0.76))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.22, y: rect.midY))
+            cg.closePath()
+            cg.fillPath()
+
+        case .chevron:
+            cg.setStrokeColor(props.color.cgColor)
+            cg.setLineWidth(max(3, minSide * 0.18))
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.move(to: CGPoint(x: x0 + w * 0.28, y: y0 + h * 0.14))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.74, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.28, y: y0 + h * 0.86))
+            cg.strokePath()
+
+        case .doubleChevron:
+            cg.setStrokeColor(props.color.cgColor)
+            cg.setLineWidth(max(2.5, minSide * 0.14))
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            // Left chevron
+            cg.move(to: CGPoint(x: x0 + w * 0.14, y: y0 + h * 0.18))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.48, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.14, y: y0 + h * 0.82))
+            // Right chevron
+            cg.move(to: CGPoint(x: x0 + w * 0.50, y: y0 + h * 0.18))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.84, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.50, y: y0 + h * 0.82))
+            cg.strokePath()
+
+        case .doubleHeaded:
+            cg.setFillColor(props.color.cgColor)
+            cg.move(to: CGPoint(x: x0, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.30, y: y0 + h * 0.16))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.30, y: y0 + h * 0.35))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.70, y: y0 + h * 0.35))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.70, y: y0 + h * 0.16))
+            cg.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.70, y: y0 + h * 0.84))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.70, y: y0 + h * 0.65))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.30, y: y0 + h * 0.65))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.30, y: y0 + h * 0.84))
+            cg.closePath()
+            cg.fillPath()
+
+        case .slim:
+            cg.setStrokeColor(props.color.cgColor)
+            cg.setLineWidth(max(2.5, minSide * 0.11))
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.move(to: CGPoint(x: x0 + w * 0.10, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.86, y: rect.midY))
+            cg.move(to: CGPoint(x: x0 + w * 0.58, y: y0 + h * 0.22))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.88, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.58, y: y0 + h * 0.78))
+            cg.strokePath()
+
+        case .circleBadge:
+            cg.setFillColor(props.color.cgColor)
+            cg.fillEllipse(in: rect)
+            cg.setStrokeColor(props.textColor.cgColor)
+            cg.setLineWidth(max(2.5, minSide * 0.10))
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.move(to: CGPoint(x: x0 + w * 0.26, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.72, y: rect.midY))
+            cg.move(to: CGPoint(x: x0 + w * 0.52, y: y0 + h * 0.30))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.74, y: rect.midY))
+            cg.addLine(to: CGPoint(x: x0 + w * 0.52, y: y0 + h * 0.70))
+            cg.strokePath()
+
+        case .curved:
+            cg.setFillColor(props.color.cgColor)
+            // Sweeping curved right-turn arrow
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: x0 + w * 0.08, y: y0 + h * 0.86))
+            path.addQuadCurve(
+                to: CGPoint(x: x0 + w * 0.58, y: y0 + h * 0.26),
+                control: CGPoint(x: x0 + w * 0.10, y: y0 + h * 0.26)
+            )
+            path.addLine(to: CGPoint(x: x0 + w * 0.58, y: y0 + h * 0.08))
+            path.addLine(to: CGPoint(x: x0 + w * 0.96, y: y0 + h * 0.40))
+            path.addLine(to: CGPoint(x: x0 + w * 0.58, y: y0 + h * 0.72))
+            path.addLine(to: CGPoint(x: x0 + w * 0.58, y: y0 + h * 0.54))
+            path.addQuadCurve(
+                to: CGPoint(x: x0 + w * 0.08, y: y0 + h * 0.86),
+                control: CGPoint(x: x0 + w * 0.26, y: y0 + h * 0.54)
+            )
+            path.closeSubpath()
+            cg.addPath(path)
+            cg.fillPath()
+        }
     }
 
     private static func drawSymbolBadge(_ symbolName: String, bgColor: CGColor, fgColor: NSColor, in rect: CGRect, cg: CGContext) {
@@ -944,7 +1064,7 @@ enum CanvasRenderer {
         return result
     }
 
-    private static func drawMosaic(_ props: MosaicProperties, in rect: CGRect, sourceCG: CGImage, canvasSize: CGSize, cg: CGContext) {
+    private static func drawMosaic(_ props: MosaicProperties, in rect: CGRect, controlPoints: [CGPoint]? = nil, sourceCG: CGImage, canvasSize: CGSize, cg: CGContext) {
         guard rect.width > 1, rect.height > 1 else { return }
 
         let imgW = CGFloat(sourceCG.width)
@@ -954,16 +1074,23 @@ enum CanvasRenderer {
         let ciInput = CIImage(cgImage: sourceCG)
         let scaleX = imgW / canvasSize.width
         let scaleY = imgH / canvasSize.height
+        let maxScale = max(scaleX, scaleY)
 
         // Convert top-left logical rect to CoreImage bottom-left pixel rect
-        let pad = max(24, CGFloat(props.intensity) * 3.0) * max(scaleX, scaleY)
         let pixelRect = CGRect(
             x: rect.minX * scaleX,
             y: (canvasSize.height - rect.maxY) * scaleY,
             width: rect.width * scaleX,
             height: rect.height * scaleY
         )
-        let regionExtent = pixelRect.insetBy(dx: -pad, dy: -pad).intersection(ciInput.extent)
+        let clampedPixelRect = pixelRect.intersection(ciInput.extent)
+        guard !clampedPixelRect.isEmpty else { return }
+
+        let blurRadius = max(6.0, props.intensity * 2.2) * Double(maxScale)
+        let pad: CGFloat = props.mode == .blur
+            ? max(32, CGFloat(blurRadius) * 3.0)
+            : max(24, CGFloat(props.intensity) * 3.0 * maxScale)
+        let regionExtent = clampedPixelRect.insetBy(dx: -pad, dy: -pad).intersection(ciInput.extent)
         guard !regionExtent.isEmpty else { return }
 
         let croppedInput = ciInput.cropped(to: regionExtent)
@@ -973,16 +1100,16 @@ enum CanvasRenderer {
         case .pixelate:
             if let filter = CIFilter(name: "CIPixellate") {
                 filter.setValue(croppedInput, forKey: kCIInputImageKey)
-                filter.setValue(max(4, props.intensity * Double(max(scaleX, scaleY))), forKey: kCIInputScaleKey)
-                filtered = filter.outputImage?.cropped(to: pixelRect.intersection(ciInput.extent))
+                filter.setValue(max(4, props.intensity * Double(maxScale)), forKey: kCIInputScaleKey)
+                filtered = filter.outputImage?.cropped(to: clampedPixelRect)
             } else {
                 filtered = nil
             }
         case .blur:
             if let filter = CIFilter(name: "CIGaussianBlur") {
                 filter.setValue(croppedInput.clampedToExtent(), forKey: kCIInputImageKey)
-                filter.setValue(max(2, props.intensity * Double(max(scaleX, scaleY))), forKey: kCIInputRadiusKey)
-                filtered = filter.outputImage?.cropped(to: pixelRect.intersection(ciInput.extent))
+                filter.setValue(blurRadius, forKey: kCIInputRadiusKey)
+                filtered = filter.outputImage?.cropped(to: clampedPixelRect)
             } else {
                 filtered = nil
             }
@@ -991,18 +1118,38 @@ enum CanvasRenderer {
         guard let outputCI = filtered,
               let outputCG = ciContext.createCGImage(outputCI, from: outputCI.extent) else { return }
 
+        let drawRect = CGRect(
+            x: clampedPixelRect.minX / scaleX,
+            y: canvasSize.height - clampedPixelRect.maxY / scaleY,
+            width: clampedPixelRect.width / scaleX,
+            height: clampedPixelRect.height / scaleY
+        )
+
         cg.saveGState()
-        if props.isEllipse {
+        if let pts = controlPoints, pts.count >= 3 {
+            cg.move(to: pts[0])
+            for p in pts.dropFirst() {
+                cg.addLine(to: p)
+            }
+            cg.closePath()
+        } else if props.isEllipse {
             cg.addEllipse(in: rect)
+        } else if props.cornerRadiusEnabled && props.cornerRadius > 0 {
+            let maxR = min(rect.width, rect.height) / 2.0
+            let r = min(CGFloat(props.cornerRadius), maxR)
+            let path = CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
+            cg.addPath(path)
         } else {
             cg.addRect(rect)
         }
         cg.clip()
 
+        // Replace underlying unblurred pixels cleanly so sharp text never bleeds through
+        cg.setBlendMode(.copy)
         // Draw filtered region straight into logical top-left rect (unflipping CGImage vertically)
-        cg.translateBy(x: rect.minX, y: rect.maxY)
+        cg.translateBy(x: drawRect.minX, y: drawRect.maxY)
         cg.scaleBy(x: 1, y: -1)
-        cg.draw(outputCG, in: CGRect(origin: .zero, size: rect.size))
+        cg.draw(outputCG, in: CGRect(origin: .zero, size: drawRect.size))
 
         cg.restoreGState()
     }

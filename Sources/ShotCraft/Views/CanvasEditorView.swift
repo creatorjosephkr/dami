@@ -79,9 +79,20 @@ struct CanvasEditorView: NSViewRepresentable {
             scrollView.reflectScrolledClipView(clipView)
         }
         if context.coordinator.lastSelectedTool != viewModel.selectedTool {
+            let previousTool = context.coordinator.lastSelectedTool
             context.coordinator.lastSelectedTool = viewModel.selectedTool
+            if viewModel.selectedTool != .mosaic {
+                canvasView.cancelDraftLasso()
+            }
+            if previousTool == .removeBackground && viewModel.selectedTool != .removeBackground {
+                viewModel.cancelSubjectSegmentation(returnToSelect: false)
+            }
             canvasView.window?.invalidateCursorRects(for: canvasView)
             canvasView.syncToolCursorIfHovered()
+        }
+        if context.coordinator.lastMosaicSelectionMode != viewModel.activeMosaicSelectionMode {
+            context.coordinator.lastMosaicSelectionMode = viewModel.activeMosaicSelectionMode
+            canvasView.cancelDraftLasso()
         }
         canvasView.needsDisplay = true
     }
@@ -94,6 +105,7 @@ struct CanvasEditorView: NSViewRepresentable {
         weak var canvasView: EditorCanvasNSView?
         var lastCenterTrigger: Int = 0
         var lastSelectedTool: ToolKind = .select
+        var lastMosaicSelectionMode: MosaicSelectionMode = .rectangle
     }
 }
 
@@ -105,6 +117,10 @@ final class EditorCanvasNSView: NSView {
     private var isRotatingSelection = false
     private var rotationStartAngle: Double = 0
     private var rotationInitialValue: Double = 0
+    private var isSubjectBrushing = false
+    private var isSubjectROIDragging = false
+    private var subjectROICurrentRect: CGRect?
+    private var subjectBrushHoverDocPoint: CGPoint?
     private var isDraggingSelection = false
     private var isOptionDragDuplicate = false
     private var isCreatingLayer = false
@@ -130,6 +146,10 @@ final class EditorCanvasNSView: NSView {
     private var draftCurvedPoints: [CGPoint] = []
     private var draftPolylinePoints: [CGPoint] = []
     private var isCommandPolylineDrawing = false
+    private var draftFreehandLassoPoints: [CGPoint] = []
+    private var isFreehandLassoDrawing = false
+    private var draftPolyLassoPoints: [CGPoint] = []
+    private var isPolyLassoDrawing = false
     private var hoverDocPoint: CGPoint?
     private var activeAnchorIndex: Int?
     private var selectedAnchorIndex: Int?
@@ -334,7 +354,17 @@ final class EditorCanvasNSView: NSView {
                 cg.setStrokeColor(NSColor.systemBlue.cgColor)
                 cg.setLineWidth(1.5 / zoom)
                 cg.setLineDash(phase: 0, lengths: [4, 4])
-                cg.stroke(previewRect)
+                if tool == .mosaic && viewModel.activeMosaicSelectionMode == .ellipse {
+                    cg.strokeEllipse(in: previewRect)
+                } else if tool == .mosaic && viewModel.activeMosaicSelectionMode == .rectangle && viewModel.activeMosaicCornerRadiusEnabled && viewModel.activeMosaicCornerRadius > 0 {
+                    let maxR = min(previewRect.width, previewRect.height) / 2.0
+                    let r = min(CGFloat(viewModel.activeMosaicCornerRadius), maxR)
+                    let path = CGPath(roundedRect: previewRect, cornerWidth: r, cornerHeight: r, transform: nil)
+                    cg.addPath(path)
+                    cg.strokePath()
+                } else {
+                    cg.stroke(previewRect)
+                }
             }
         }
 
@@ -355,6 +385,112 @@ final class EditorCanvasNSView: NSView {
             drawAnchorHandles(points: draftPolylinePoints, highlightedIndex: draftPolylinePoints.count - 1, cg: cg)
         }
 
+        // Draw live Freehand Lasso mosaic draft preview
+        if isFreehandLassoDrawing && draftFreehandLassoPoints.count >= 2 {
+            cg.saveGState()
+            cg.beginPath()
+            cg.move(to: draftFreehandLassoPoints[0])
+            for pt in draftFreehandLassoPoints.dropFirst() {
+                cg.addLine(to: pt)
+            }
+            cg.closePath()
+            cg.setFillColor(NSColor.systemBlue.withAlphaComponent(0.14).cgColor)
+            cg.fillPath()
+
+            cg.beginPath()
+            cg.move(to: draftFreehandLassoPoints[0])
+            for pt in draftFreehandLassoPoints.dropFirst() {
+                cg.addLine(to: pt)
+            }
+            cg.setStrokeColor(NSColor.white.withAlphaComponent(0.85).cgColor)
+            cg.setLineWidth(2.4 / zoom)
+            cg.strokePath()
+
+            cg.beginPath()
+            cg.move(to: draftFreehandLassoPoints[0])
+            for pt in draftFreehandLassoPoints.dropFirst() {
+                cg.addLine(to: pt)
+            }
+            cg.closePath()
+            cg.setStrokeColor(NSColor.systemBlue.cgColor)
+            cg.setLineWidth(1.5 / zoom)
+            cg.setLineDash(phase: 0, lengths: [5 / zoom, 3 / zoom])
+            cg.strokePath()
+            cg.restoreGState()
+        }
+
+        // Draw live Polygonal Lasso mosaic draft preview
+        if isPolyLassoDrawing && !draftPolyLassoPoints.isEmpty {
+            var previewPts = draftPolyLassoPoints
+            var isClosingHover = false
+            if let hover = hoverDocPoint {
+                if draftPolyLassoPoints.count >= 3,
+                   let first = draftPolyLassoPoints.first,
+                   hypot(hover.x - first.x, hover.y - first.y) <= 12 / zoom {
+                    isClosingHover = true
+                } else if let last = draftPolyLassoPoints.last,
+                          hypot(hover.x - last.x, hover.y - last.y) > 2 {
+                    previewPts.append(hover)
+                }
+            }
+
+            cg.saveGState()
+            if previewPts.count >= 3 {
+                cg.beginPath()
+                cg.move(to: previewPts[0])
+                for pt in previewPts.dropFirst() {
+                    cg.addLine(to: pt)
+                }
+                cg.closePath()
+                cg.setFillColor(NSColor.systemBlue.withAlphaComponent(0.14).cgColor)
+                cg.fillPath()
+            }
+
+            if previewPts.count >= 2 {
+                cg.beginPath()
+                cg.move(to: previewPts[0])
+                for pt in previewPts.dropFirst() {
+                    cg.addLine(to: pt)
+                }
+                if isClosingHover {
+                    cg.closePath()
+                }
+                cg.setStrokeColor(NSColor.white.withAlphaComponent(0.85).cgColor)
+                cg.setLineWidth(2.4 / zoom)
+                cg.strokePath()
+
+                cg.beginPath()
+                cg.move(to: previewPts[0])
+                for pt in previewPts.dropFirst() {
+                    cg.addLine(to: pt)
+                }
+                if isClosingHover {
+                    cg.closePath()
+                }
+                cg.setStrokeColor(NSColor.systemBlue.cgColor)
+                cg.setLineWidth(1.5 / zoom)
+                cg.setLineDash(phase: 0, lengths: [5 / zoom, 3 / zoom])
+                cg.strokePath()
+            }
+            cg.restoreGState()
+
+            drawAnchorHandles(
+                points: draftPolyLassoPoints,
+                highlightedIndex: isClosingHover ? 0 : draftPolyLassoPoints.count - 1,
+                cg: cg
+            )
+
+            if isClosingHover, let first = draftPolyLassoPoints.first {
+                let ringR: CGFloat = 10 / zoom
+                let ringRect = CGRect(x: first.x - ringR, y: first.y - ringR, width: ringR * 2, height: ringR * 2)
+                cg.saveGState()
+                cg.setStrokeColor(NSColor.systemGreen.cgColor)
+                cg.setLineWidth(2.0 / zoom)
+                cg.strokeEllipse(in: ringRect)
+                cg.restoreGState()
+            }
+        }
+
         // Draw crop overlay when crop tool is active
         if viewModel.selectedTool == .crop && (viewModel.isCroppingLayer || viewModel.document.baseImage != nil) {
             drawCropOverlay(cg: cg)
@@ -363,6 +499,11 @@ final class EditorCanvasNSView: NSView {
         // Draw canvas expand overlay when expand tool is active
         if viewModel.selectedTool == .expand && viewModel.hasContent {
             drawExpandOverlay(cg: cg)
+        }
+
+        // Draw subject segmentation overlay when removeBackground tool is active
+        if viewModel.selectedTool == .removeBackground {
+            drawSubjectSegmentationOverlay(cg: cg)
         }
 
         // Draw marquee selection box
@@ -441,6 +582,22 @@ final class EditorCanvasNSView: NSView {
     }
 
     private func drawSelectionOverlay(for layer: CanvasLayer, cg: CGContext) {
+        if case .mosaic = layer.content, let pts = layer.controlPoints, pts.count >= 3 {
+            cg.saveGState()
+            cg.beginPath()
+            cg.move(to: pts[0])
+            for pt in pts.dropFirst() {
+                cg.addLine(to: pt)
+            }
+            cg.closePath()
+            cg.setStrokeColor(NSColor.systemBlue.cgColor)
+            cg.setLineWidth(1.5 / zoom)
+            cg.setLineDash(phase: 0, lengths: [5 / zoom, 3 / zoom])
+            cg.strokePath()
+            cg.restoreGState()
+            drawAnchorHandles(points: pts, highlightedIndex: selectedAnchorIndex, cg: cg)
+            return
+        }
         if case .shape(let p) = layer.content {
             if p.kind == .curvedArrow, let pts = layer.controlPoints {
                 // Draw Bezier curvature handles for the currently clicked anchor
@@ -606,14 +763,15 @@ final class EditorCanvasNSView: NSView {
             return true
         }
         if p.fillEnabled {
+            let localPt = unrotatedPoint(point, for: layer)
             switch p.kind {
             case .rectangle:
-                return layer.frame.contains(point)
+                return layer.frame.contains(localPt)
             case .ellipse:
                 let f = layer.frame
                 let rx = max(1, f.width / 2), ry = max(1, f.height / 2)
-                let dx = (point.x - f.midX) / rx
-                let dy = (point.y - f.midY) / ry
+                let dx = (localPt.x - f.midX) / rx
+                let dy = (localPt.y - f.midY) / ry
                 return hypot(dx, dy) <= 1.0
             default:
                 break
@@ -627,15 +785,17 @@ final class EditorCanvasNSView: NSView {
         let tol = max(8 / zoom, CGFloat(p.strokeWidth) * 0.85)
         switch p.kind {
         case .rectangle:
+            let localPt = unrotatedPoint(point, for: layer)
             let f = layer.frame
             let outer = f.insetBy(dx: -tol, dy: -tol)
             let inner = f.insetBy(dx: tol, dy: tol)
-            return outer.contains(point) && (inner.isNull || !inner.contains(point))
+            return outer.contains(localPt) && (inner.isNull || !inner.contains(localPt))
         case .ellipse:
+            let localPt = unrotatedPoint(point, for: layer)
             let f = layer.frame
             let rx = max(1, f.width / 2), ry = max(1, f.height / 2)
-            let dx = (point.x - f.midX) / rx
-            let dy = (point.y - f.midY) / ry
+            let dx = (localPt.x - f.midX) / rx
+            let dy = (localPt.y - f.midY) / ry
             let dist = hypot(dx, dy)
             let relTol = Double(tol / min(rx, ry))
             return abs(Double(dist) - 1.0) <= relTol
@@ -679,16 +839,42 @@ final class EditorCanvasNSView: NSView {
                     continue
                 }
             }
-            if layer.frame.insetBy(dx: -6, dy: -6).contains(point) {
+            if case .mosaic = layer.content, let pts = layer.controlPoints, pts.count >= 3 {
+                if pointInPolygon(point, polygon: pts) || distanceToClosedPolygon(pt: point, points: pts) <= 10 / zoom {
+                    return layer
+                }
+                continue
+            }
+            let localPt = unrotatedPoint(point, for: layer)
+            if layer.frame.insetBy(dx: -6, dy: -6).contains(localPt) {
                 return layer
             }
         }
         return nil
     }
 
+    private func unrotatedPoint(_ point: CGPoint, for layer: CanvasLayer) -> CGPoint {
+        guard layer.rotation != 0 else { return point }
+        let center = CGPoint(x: layer.frame.midX, y: layer.frame.midY)
+        let rad = -CGFloat(layer.rotation) * .pi / 180.0
+        let cosA = cos(rad)
+        let sinA = sin(rad)
+        let dx = point.x - center.x
+        let dy = point.y - center.y
+        return CGPoint(
+            x: center.x + dx * cosA - dy * sinA,
+            y: center.y + dx * sinA + dy * cosA
+        )
+    }
+
     private func hitTestHandle(at point: CGPoint, in layer: CanvasLayer) -> ResizeHandle? {
+        if case .mosaic = layer.content, let pts = layer.controlPoints, pts.count >= 3 {
+            return nil
+        }
+        let localPt = unrotatedPoint(point, for: layer)
+        let pad: CGFloat = 4 / zoom
         for (handle, rect) in handleRects(for: layer.frame) {
-            if rect.insetBy(dx: -4, dy: -4).contains(point) {
+            if rect.insetBy(dx: -pad, dy: -pad).contains(localPt) {
                 return handle
             }
         }
@@ -890,6 +1076,216 @@ final class EditorCanvasNSView: NSView {
         cg.restoreGState()
     }
 
+    private func normalizedSubjectPoint(from point: CGPoint, clamp: Bool = false) -> CGPoint? {
+        let targetRect = viewModel.subjectTargetRect
+        guard targetRect.width > 0, targetRect.height > 0 else { return nil }
+        if !clamp && !targetRect.contains(point) { return nil }
+        let nx = (point.x - targetRect.minX) / targetRect.width
+        let ny = (point.y - targetRect.minY) / targetRect.height
+        return CGPoint(x: min(1, max(0, nx)), y: min(1, max(0, ny)))
+    }
+
+    private func hitTestSubjectInstance(at point: CGPoint) -> Int? {
+        guard let result = viewModel.subjectResult else { return nil }
+        guard let norm = normalizedSubjectPoint(from: point, clamp: false) else { return nil }
+        return result.instanceID(atNormalizedPoint: norm)
+    }
+
+    private func drawTransparencyCheckerboard(in rect: CGRect, cg: CGContext) {
+        cg.saveGState()
+        cg.clip(to: rect)
+        let tile: CGFloat = max(6, 10 / zoom)
+        cg.setFillColor(NSColor(white: 0.22, alpha: 1.0).cgColor)
+        cg.fill(rect)
+        cg.setFillColor(NSColor(white: 0.30, alpha: 1.0).cgColor)
+
+        let startCol = Int(floor(rect.minX / tile))
+        let endCol = Int(ceil(rect.maxX / tile))
+        let startRow = Int(floor(rect.minY / tile))
+        let endRow = Int(ceil(rect.maxY / tile))
+
+        for row in startRow..<endRow {
+            for col in startCol..<endCol where (row + col) % 2 == 0 {
+                let r = CGRect(x: CGFloat(col) * tile, y: CGFloat(row) * tile, width: tile, height: tile)
+                cg.fill(r)
+            }
+        }
+        cg.restoreGState()
+    }
+
+    private func drawSubjectSegmentationOverlay(cg: CGContext) {
+        let targetRect = viewModel.subjectTargetRect
+        guard targetRect.width > 0, targetRect.height > 0 else { return }
+
+        cg.saveGState()
+
+        if viewModel.subjectShowCutoutPreview, let previewCG = viewModel.subjectLivePreviewImage {
+            drawTransparencyCheckerboard(in: targetRect, cg: cg)
+            let previewNS = NSImage(cgImage: previewCG, size: targetRect.size)
+            previewNS.draw(
+                in: targetRect,
+                from: CGRect(origin: .zero, size: targetRect.size),
+                operation: .sourceOver,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)]
+            )
+            // Subtle hover highlight outline when hovering objects in select mode
+            if viewModel.subjectEditMode == .select,
+               let hoveredID = viewModel.hoveredSubjectInstance,
+               let result = viewModel.subjectResult,
+               let normBox = result.instanceBounds[hoveredID] {
+                let hoverBox = CGRect(
+                    x: targetRect.minX + normBox.minX * targetRect.width,
+                    y: targetRect.minY + normBox.minY * targetRect.height,
+                    width: normBox.width * targetRect.width,
+                    height: normBox.height * targetRect.height
+                )
+                cg.setStrokeColor(NSColor.systemYellow.withAlphaComponent(0.9).cgColor)
+                cg.setLineWidth(1.5 / zoom)
+                cg.setLineDash(phase: 0, lengths: [5 / zoom, 3 / zoom])
+                cg.stroke(hoverBox)
+                cg.setLineDash(phase: 0, lengths: [])
+            }
+        } else if let overlayCG = viewModel.subjectOverlayImage {
+            let drawRect: CGRect
+            if let roi = viewModel.subjectResult?.regionOfInterest {
+                // Dim outside ROI
+                cg.setFillColor(NSColor.black.withAlphaComponent(0.54).cgColor)
+                cg.fill(targetRect)
+                drawRect = CGRect(
+                    x: targetRect.minX + roi.minX * targetRect.width,
+                    y: targetRect.minY + roi.minY * targetRect.height,
+                    width: roi.width * targetRect.width,
+                    height: roi.height * targetRect.height
+                )
+            } else {
+                drawRect = targetRect
+            }
+            let overlayNS = NSImage(cgImage: overlayCG, size: drawRect.size)
+            overlayNS.draw(
+                in: drawRect,
+                from: CGRect(origin: .zero, size: drawRect.size),
+                operation: .sourceOver,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)]
+            )
+        } else if viewModel.isAnalyzingSubjects {
+            cg.setFillColor(NSColor.black.withAlphaComponent(0.32).cgColor)
+            cg.fill(targetRect)
+        }
+
+        // Subtle highlight border around target image
+        cg.setStrokeColor(NSColor.systemCyan.withAlphaComponent(0.85).cgColor)
+        cg.setLineWidth(1.5 / zoom)
+        cg.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
+        cg.stroke(targetRect)
+        cg.setLineDash(phase: 0, lengths: [])
+
+        // Draw active ROI bounding box if analyzed on a sub-region
+        if let roi = viewModel.subjectResult?.regionOfInterest {
+            let roiRect = CGRect(
+                x: targetRect.minX + roi.minX * targetRect.width,
+                y: targetRect.minY + roi.minY * targetRect.height,
+                width: roi.width * targetRect.width,
+                height: roi.height * targetRect.height
+            )
+            cg.setStrokeColor(NSColor.systemYellow.withAlphaComponent(0.85).cgColor)
+            cg.setLineWidth(1.5 / zoom)
+            cg.setLineDash(phase: 0, lengths: [5 / zoom, 3 / zoom])
+            cg.stroke(roiRect)
+            cg.setLineDash(phase: 0, lengths: [])
+        }
+
+        // Draw dragging ROI marquee
+        if isSubjectROIDragging, let roiRect = subjectROICurrentRect {
+            cg.setFillColor(NSColor.systemYellow.withAlphaComponent(0.14).cgColor)
+            cg.fill(roiRect)
+            cg.setStrokeColor(NSColor.systemYellow.cgColor)
+            cg.setLineWidth(2.0 / zoom)
+            cg.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
+            cg.stroke(roiRect)
+            cg.setLineDash(phase: 0, lengths: [])
+        }
+
+        // Draw numbered badges for each detected instance when multiple objects are found in select mode
+        if viewModel.subjectEditMode == .select,
+           let result = viewModel.subjectResult,
+           result.instanceIDs.count > 1 {
+            let fontSize = 11 / zoom
+            let badgeRadius = 10 / zoom
+            let font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold)
+
+            for (orderIdx, instanceID) in result.instanceIDs.enumerated() {
+                guard let normBox = result.instanceBounds[instanceID] else { continue }
+                let box = CGRect(
+                    x: targetRect.minX + normBox.minX * targetRect.width,
+                    y: targetRect.minY + normBox.minY * targetRect.height,
+                    width: normBox.width * targetRect.width,
+                    height: normBox.height * targetRect.height
+                )
+                let isSelected = viewModel.selectedSubjectInstances.contains(instanceID)
+                let isHovered = viewModel.hoveredSubjectInstance == instanceID
+
+                let center = CGPoint(
+                    x: min(targetRect.maxX - badgeRadius - 2 / zoom, max(targetRect.minX + badgeRadius + 2 / zoom, box.minX + badgeRadius + 4 / zoom)),
+                    y: min(targetRect.maxY - badgeRadius - 2 / zoom, max(targetRect.minY + badgeRadius + 2 / zoom, box.minY + badgeRadius + 4 / zoom))
+                )
+                let circleRect = CGRect(
+                    x: center.x - badgeRadius,
+                    y: center.y - badgeRadius,
+                    width: badgeRadius * 2,
+                    height: badgeRadius * 2
+                )
+
+                let fillColor: NSColor = isSelected
+                    ? NSColor(srgbRed: 0.08, green: 0.58, blue: 0.96, alpha: 0.95)
+                    : (isHovered ? NSColor.systemYellow.withAlphaComponent(0.95) : NSColor.black.withAlphaComponent(0.72))
+                cg.setFillColor(fillColor.cgColor)
+                cg.fillEllipse(in: circleRect)
+
+                cg.setStrokeColor(NSColor.white.withAlphaComponent(0.95).cgColor)
+                cg.setLineWidth(1.5 / zoom)
+                cg.strokeEllipse(in: circleRect)
+
+                let label = "\(orderIdx + 1)" as NSString
+                let textColor: NSColor = (!isSelected && isHovered) ? .black : .white
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: textColor
+                ]
+                let textSize = label.size(withAttributes: attrs)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+                label.draw(
+                    at: NSPoint(x: center.x - textSize.width / 2, y: center.y - textSize.height / 2),
+                    withAttributes: attrs
+                )
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+
+        // Draw live brush cursor ring when in erase / restore mode
+        if (viewModel.subjectEditMode == .erase || viewModel.subjectEditMode == .restore),
+           let hoverPt = subjectBrushHoverDocPoint,
+           targetRect.contains(hoverPt) {
+            let r = CGFloat(viewModel.subjectBrushSize / 2.0)
+            let ringRect = CGRect(x: hoverPt.x - r, y: hoverPt.y - r, width: r * 2, height: r * 2)
+            let isErase = viewModel.subjectEditMode == .erase
+            cg.setFillColor((isErase ? NSColor.systemRed : NSColor.systemGreen).withAlphaComponent(0.16).cgColor)
+            cg.fillEllipse(in: ringRect)
+            cg.setStrokeColor(NSColor.white.withAlphaComponent(0.95).cgColor)
+            cg.setLineWidth(2.2 / zoom)
+            cg.strokeEllipse(in: ringRect)
+            cg.setStrokeColor((isErase ? NSColor.systemRed : NSColor.systemGreen).cgColor)
+            cg.setLineWidth(1.2 / zoom)
+            cg.strokeEllipse(in: ringRect)
+        }
+
+        cg.restoreGState()
+    }
+
     private func hitTestExpandEdge(at point: CGPoint) -> CropEdge? {
         let r = CGRect(origin: .zero, size: viewModel.document.canvasSize)
         let tol: CGFloat = 16 / zoom
@@ -1016,8 +1412,12 @@ final class EditorCanvasNSView: NSView {
         if case .shape(let p) = layer.content, p.kind == .line || p.kind == .polyline || p.kind == .arrow || p.kind == .curvedArrow {
             return false
         }
+        if case .mosaic = layer.content, let pts = layer.controlPoints, pts.count >= 3 {
+            return false
+        }
+        let localPt = unrotatedPoint(point, for: layer)
         let f = layer.frame
-        if f.contains(point) { return false }
+        if f.contains(localPt) { return false }
         let corners = [
             CGPoint(x: f.minX, y: f.minY),
             CGPoint(x: f.maxX, y: f.minY),
@@ -1027,7 +1427,7 @@ final class EditorCanvasNSView: NSView {
         let minDist: CGFloat = 6 / zoom
         let maxDist: CGFloat = 24 / zoom
         return corners.contains { c in
-            let d = hypot(point.x - c.x, point.y - c.y)
+            let d = hypot(localPt.x - c.x, localPt.y - c.y)
             return d >= minDist && d <= maxDist
         }
     }
@@ -1082,6 +1482,29 @@ final class EditorCanvasNSView: NSView {
             }
             return
         }
+        if viewModel.selectedTool == .removeBackground {
+            switch viewModel.subjectEditMode {
+            case .select:
+                subjectBrushHoverDocPoint = nil
+                let hitID = hitTestSubjectInstance(at: pt)
+                viewModel.setHoveredSubjectInstance(hitID)
+                if hitID != nil {
+                    NSCursor.pointingHand.set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+            case .erase, .restore:
+                viewModel.setHoveredSubjectInstance(nil)
+                subjectBrushHoverDocPoint = pt
+                NSCursor.crosshair.set()
+                needsDisplay = true
+            case .roi:
+                viewModel.setHoveredSubjectInstance(nil)
+                subjectBrushHoverDocPoint = nil
+                NSCursor.crosshair.set()
+            }
+            return
+        }
         if !isPanning && !isSpacePressed && isStampPlacementTool {
             Self.stampCursor.set()
             return
@@ -1099,12 +1522,7 @@ final class EditorCanvasNSView: NSView {
            viewModel.selectedLayerIDs.count == 1,
            let layer = viewModel.primarySelectedLayer {
             if let handle = hitTestHandle(at: pt, in: layer) {
-                switch handle {
-                case .topLeft, .bottomRight:
-                    Self.diagonalNWSECursor.set()
-                case .topRight, .bottomLeft:
-                    Self.diagonalNESWCursor.set()
-                }
+                resizeCursor(for: handle, rotation: layer.rotation).set()
                 return
             }
             if hitTestEndpointIndex(at: pt, in: layer) != nil {
@@ -1163,6 +1581,35 @@ final class EditorCanvasNSView: NSView {
                 hoverDocPoint = pt
             }
             needsDisplay = true
+        }
+        if viewModel.selectedTool == .mosaic && isPolyLassoDrawing && !draftPolyLassoPoints.isEmpty {
+            if let last = draftPolyLassoPoints.last, event.modifierFlags.contains(.shift) {
+                hoverDocPoint = constrainedPoint(from: last, to: pt, tool: .polyline, shift: true)
+            } else {
+                hoverDocPoint = pt
+            }
+            needsDisplay = true
+        }
+    }
+
+    private func resizeCursor(for handle: ResizeHandle, rotation: Double) -> NSCursor {
+        let baseAngle: Double
+        switch handle {
+        case .topLeft, .bottomRight:
+            baseAngle = 45.0
+        case .topRight, .bottomLeft:
+            baseAngle = 135.0
+        }
+        let normalized = ((baseAngle + rotation).truncatingRemainder(dividingBy: 180.0) + 180.0)
+            .truncatingRemainder(dividingBy: 180.0)
+        if normalized < 22.5 || normalized >= 157.5 {
+            return .resizeLeftRight
+        } else if normalized < 67.5 {
+            return Self.diagonalNWSECursor
+        } else if normalized < 112.5 {
+            return .resizeUpDown
+        } else {
+            return Self.diagonalNESWCursor
         }
     }
 
@@ -1331,6 +1778,44 @@ final class EditorCanvasNSView: NSView {
             return
         }
 
+        if tool == .removeBackground {
+            switch viewModel.subjectEditMode {
+            case .select:
+                if let hitID = hitTestSubjectInstance(at: pt) {
+                    if event.clickCount >= 2 {
+                        viewModel.selectedSubjectInstances = [hitID]
+                        viewModel.copySelectedSubjectsToClipboard()
+                    } else {
+                        let additive = event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command)
+                        viewModel.selectSubjectInstance(hitID, additive: additive)
+                    }
+                    needsDisplay = true
+                } else if viewModel.subjectResult != nil, !viewModel.selectedSubjectInstances.isEmpty {
+                    viewModel.selectedSubjectInstances.removeAll()
+                    viewModel.setSubjectShowCutoutPreview(false)
+                    needsDisplay = true
+                }
+            case .erase, .restore:
+                if let normPt = normalizedSubjectPoint(from: pt, clamp: true), viewModel.subjectResult != nil {
+                    isSubjectBrushing = true
+                    subjectBrushHoverDocPoint = pt
+                    viewModel.beginSubjectBrushStroke(
+                        atNormalizedPoint: normPt,
+                        isErase: viewModel.subjectEditMode == .erase
+                    )
+                    needsDisplay = true
+                }
+            case .roi:
+                let targetRect = viewModel.subjectTargetRect
+                if targetRect.contains(pt) {
+                    isSubjectROIDragging = true
+                    subjectROICurrentRect = CGRect(origin: pt, size: .zero)
+                    needsDisplay = true
+                }
+            }
+            return
+        }
+
         if tool == .polyline {
             if event.modifierFlags.contains(.command) {
                 isCommandPolylineDrawing = true
@@ -1365,30 +1850,92 @@ final class EditorCanvasNSView: NSView {
         }
 
         if tool == .mosaic {
-            // 1) Resize handle of currently selected mosaic
-            if viewModel.selectedLayerIDs.count == 1,
-               let layer = viewModel.primarySelectedLayer,
-               case .mosaic = layer.content,
-               let handle = hitTestHandle(at: pt, in: layer) {
-                activeResizeHandle = handle
-                initialLayerFrames = [layer.id: layer.frame]
-                return
-            }
-            // 2) Select & move ANY existing mosaic layer clicked on canvas
-            for layer in viewModel.document.layers.reversed() {
-                if case .mosaic = layer.content, layer.frame.insetBy(dx: -4, dy: -4).contains(pt) {
-                    viewModel.selectedLayerIDs = [layer.id]
-                    isDraggingSelection = true
-                    initialLayerFrames = [layer.id: layer.frame]
+            switch viewModel.activeMosaicSelectionMode {
+            case .polygonalLasso:
+                if !isPolyLassoDrawing {
+                    selectedAnchorIndex = nil
+                    viewModel.selectedLayerIDs.removeAll()
+                    isPolyLassoDrawing = true
+                    draftPolyLassoPoints = [pt]
+                    hoverDocPoint = pt
+                    needsDisplay = true
+                    return
+                } else {
+                    if event.clickCount >= 2 {
+                        finishDraftPolyLasso()
+                        return
+                    }
+                    if draftPolyLassoPoints.count >= 3,
+                       let first = draftPolyLassoPoints.first,
+                       hypot(pt.x - first.x, pt.y - first.y) <= 12 / zoom {
+                        finishDraftPolyLasso()
+                        return
+                    }
+                    let nextPt: CGPoint
+                    if let last = draftPolyLassoPoints.last, event.modifierFlags.contains(.shift) {
+                        nextPt = constrainedPoint(from: last, to: pt, tool: .polyline, shift: true)
+                    } else {
+                        nextPt = pt
+                    }
+                    if let last = draftPolyLassoPoints.last, hypot(nextPt.x - last.x, nextPt.y - last.y) > 2 {
+                        draftPolyLassoPoints.append(nextPt)
+                    }
+                    hoverDocPoint = nextPt
                     needsDisplay = true
                     return
                 }
+
+            case .lasso:
+                selectedAnchorIndex = nil
+                viewModel.selectedLayerIDs.removeAll()
+                isFreehandLassoDrawing = true
+                draftFreehandLassoPoints = [pt]
+                needsDisplay = true
+                return
+
+            case .rectangle, .ellipse:
+                // 1) Anchor handle or resize handle of currently selected mosaic
+                if viewModel.selectedLayerIDs.count == 1,
+                   let layer = viewModel.primarySelectedLayer,
+                   case .mosaic = layer.content {
+                    if let anchorIdx = hitTestAnchorIndex(at: pt, in: layer) {
+                        selectedAnchorIndex = anchorIdx
+                        activeAnchorIndex = anchorIdx
+                        viewModel.pushUndoSnapshot()
+                        pushedUndoForDrag = true
+                        needsDisplay = true
+                        return
+                    }
+                    if let handle = hitTestHandle(at: pt, in: layer) {
+                        activeResizeHandle = handle
+                        initialLayerFrames = [layer.id: layer.frame]
+                        return
+                    }
+                }
+                // 2) Select & move ANY existing mosaic layer clicked on canvas
+                for layer in viewModel.document.layers.reversed() {
+                    if case .mosaic = layer.content {
+                        let hit: Bool
+                        if let pts = layer.controlPoints, pts.count >= 3 {
+                            hit = pointInPolygon(pt, polygon: pts) || distanceToClosedPolygon(pt: pt, points: pts) <= 8 / zoom
+                        } else {
+                            let localPt = unrotatedPoint(pt, for: layer)
+                            hit = layer.frame.insetBy(dx: -4, dy: -4).contains(localPt)
+                        }
+                        if hit {
+                            viewModel.selectedLayerIDs = [layer.id]
+                            beginDraggingCurrentSelection()
+                            needsDisplay = true
+                            return
+                        }
+                    }
+                }
+                selectedAnchorIndex = nil
+                viewModel.selectedLayerIDs.removeAll()
+                isCreatingLayer = true
+                needsDisplay = true
+                return
             }
-            selectedAnchorIndex = nil
-            viewModel.selectedLayerIDs.removeAll()
-            isCreatingLayer = true
-            needsDisplay = true
-            return
         }
 
         if tool == .select {
@@ -1486,6 +2033,17 @@ final class EditorCanvasNSView: NSView {
                     viewModel.selectedLayerIDs = [hit.id]
                     contextMenuDocPoint = pt
                     addCurvedAnchor()
+                    return
+                }
+                // Double-clicking on a polygon mosaic edge inserts a new anchor on that edge
+                if event.clickCount == 2,
+                   case .mosaic = hit.content,
+                   let pts = hit.controlPoints, pts.count >= 3,
+                   hitTestAnchorIndex(at: pt, in: hit) == nil,
+                   distanceToClosedPolygon(pt: pt, points: pts) <= 12 / zoom {
+                    viewModel.selectedLayerIDs = [hit.id]
+                    contextMenuDocPoint = pt
+                    addPolygonAnchor()
                     return
                 }
                 let targetIDs = viewModel.expandedSelectionIDs(for: hit.id)
@@ -1633,6 +2191,34 @@ final class EditorCanvasNSView: NSView {
 
         guard let start = dragStart else { return }
         let rawCurrent = docPoint(from: event)
+        if viewModel.selectedTool == .removeBackground {
+            if isSubjectBrushing, let normPt = normalizedSubjectPoint(from: rawCurrent, clamp: true) {
+                subjectBrushHoverDocPoint = rawCurrent
+                viewModel.appendSubjectBrushPoint(normPt)
+                needsDisplay = true
+                return
+            }
+            if isSubjectROIDragging {
+                let targetRect = viewModel.subjectTargetRect
+                let clampedStart = CGPoint(
+                    x: min(targetRect.maxX, max(targetRect.minX, start.x)),
+                    y: min(targetRect.maxY, max(targetRect.minY, start.y))
+                )
+                let clampedCur = CGPoint(
+                    x: min(targetRect.maxX, max(targetRect.minX, rawCurrent.x)),
+                    y: min(targetRect.maxY, max(targetRect.minY, rawCurrent.y))
+                )
+                subjectROICurrentRect = CGRect(
+                    x: min(clampedStart.x, clampedCur.x),
+                    y: min(clampedStart.y, clampedCur.y),
+                    width: abs(clampedCur.x - clampedStart.x),
+                    height: abs(clampedCur.y - clampedStart.y)
+                )
+                needsDisplay = true
+                return
+            }
+            return
+        }
         let isShift = event.modifierFlags.contains(.shift)
         let current = isCreatingLayer
             ? constrainedPoint(from: start, to: rawCurrent, tool: viewModel.selectedTool, shift: isShift)
@@ -1773,6 +2359,23 @@ final class EditorCanvasNSView: NSView {
             return
         }
 
+        if isFreehandLassoDrawing {
+            if let last = draftFreehandLassoPoints.last {
+                if hypot(rawCurrent.x - last.x, rawCurrent.y - last.y) >= 3 / zoom {
+                    draftFreehandLassoPoints.append(rawCurrent)
+                    needsDisplay = true
+                }
+            } else {
+                draftFreehandLassoPoints.append(rawCurrent)
+                needsDisplay = true
+            }
+            return
+        }
+
+        if isPolyLassoDrawing {
+            return
+        }
+
         if isCommandPolylineDrawing && !draftPolylinePoints.isEmpty {
             if let last = draftPolylinePoints.last, isShift {
                 hoverDocPoint = constrainedPoint(from: last, to: rawCurrent, tool: .polyline, shift: true)
@@ -1821,22 +2424,36 @@ final class EditorCanvasNSView: NSView {
             viewModel.updateLayer(id: id) { layer in
                 guard var pts = layer.controlPoints, anchorIdx < pts.count else { return }
                 var targetPt = rawCurrent
-                if isShift, case .shape(let p) = layer.content, p.kind == .polyline {
-                    let refPt: CGPoint?
-                    if anchorIdx > 0 {
-                        refPt = pts[anchorIdx - 1]
-                    } else if pts.count > 1 {
-                        refPt = pts[1]
+                if isShift {
+                    let isAngleSnapLayer: Bool
+                    if case .shape(let p) = layer.content, p.kind == .polyline {
+                        isAngleSnapLayer = true
+                    } else if case .mosaic = layer.content {
+                        isAngleSnapLayer = true
                     } else {
-                        refPt = nil
+                        isAngleSnapLayer = false
                     }
-                    if let ref = refPt {
-                        targetPt = constrainedPoint(from: ref, to: rawCurrent, tool: .polyline, shift: true)
+                    if isAngleSnapLayer {
+                        let refPt: CGPoint?
+                        if anchorIdx > 0 {
+                            refPt = pts[anchorIdx - 1]
+                        } else if pts.count > 1 {
+                            refPt = pts[1]
+                        } else {
+                            refPt = nil
+                        }
+                        if let ref = refPt {
+                            targetPt = constrainedPoint(from: ref, to: rawCurrent, tool: .polyline, shift: true)
+                        }
                     }
                 }
                 pts[anchorIdx] = targetPt
                 layer.controlPoints = pts
-                layer.frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
+                if case .mosaic = layer.content {
+                    layer.frame = boundingRect(for: pts)
+                } else {
+                    layer.frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
+                }
             }
             needsDisplay = true
             return
@@ -1850,24 +2467,32 @@ final class EditorCanvasNSView: NSView {
                 viewModel.pushUndoSnapshot()
                 pushedUndoForDrag = true
             }
-            var newFrame = orig
+            let rotation = viewModel.document.layers.first(where: { $0.id == id })?.rotation ?? 0
+            let rad = CGFloat(rotation) * .pi / 180.0
+            let cosA = cos(rad)
+            let sinA = sin(rad)
+            let localDX = rotation == 0 ? dx : (dx * cosA + dy * sinA)
+            let localDY = rotation == 0 ? dy : (-dx * sinA + dy * cosA)
+
             let minSide: CGFloat = 12
+            let newW: CGFloat
+            let newH: CGFloat
             if let lockedAspect = lockedAspectRatio(for: id, fallbackFrame: orig) {
                 let rawW: CGFloat
                 let rawH: CGFloat
                 switch handle {
                 case .topLeft:
-                    rawW = orig.width - dx
-                    rawH = orig.height - dy
+                    rawW = orig.width - localDX
+                    rawH = orig.height - localDY
                 case .topRight:
-                    rawW = orig.width + dx
-                    rawH = orig.height - dy
+                    rawW = orig.width + localDX
+                    rawH = orig.height - localDY
                 case .bottomLeft:
-                    rawW = orig.width - dx
-                    rawH = orig.height + dy
+                    rawW = orig.width - localDX
+                    rawH = orig.height + localDY
                 case .bottomRight:
-                    rawW = orig.width + dx
-                    rawH = orig.height + dy
+                    rawW = orig.width + localDX
+                    rawH = orig.height + localDY
                 }
                 let scaleW = rawW / max(orig.width, 0.001)
                 let scaleH = rawH / max(orig.height, 0.001)
@@ -1876,44 +2501,51 @@ final class EditorCanvasNSView: NSView {
                 let refH = refW / lockedAspect
                 let minScale = max(minSide / max(refW, 0.001), minSide / max(refH, 0.001))
                 let finalScale = max(minScale, chosenScale)
-                let clampedW = refW * finalScale
-                let clampedH = refH * finalScale
-                switch handle {
-                case .topLeft:
-                    newFrame = CGRect(x: orig.maxX - clampedW, y: orig.maxY - clampedH, width: clampedW, height: clampedH)
-                case .topRight:
-                    newFrame = CGRect(x: orig.minX, y: orig.maxY - clampedH, width: clampedW, height: clampedH)
-                case .bottomLeft:
-                    newFrame = CGRect(x: orig.maxX - clampedW, y: orig.minY, width: clampedW, height: clampedH)
-                case .bottomRight:
-                    newFrame = CGRect(x: orig.minX, y: orig.minY, width: clampedW, height: clampedH)
-                }
+                newW = refW * finalScale
+                newH = refH * finalScale
             } else {
                 switch handle {
                 case .topLeft:
-                    let clampedW = max(minSide, orig.width - dx)
-                    let clampedH = max(minSide, orig.height - dy)
-                    newFrame.origin.x = orig.maxX - clampedW
-                    newFrame.origin.y = orig.maxY - clampedH
-                    newFrame.size.width = clampedW
-                    newFrame.size.height = clampedH
+                    newW = max(minSide, orig.width - localDX)
+                    newH = max(minSide, orig.height - localDY)
                 case .topRight:
-                    let clampedW = max(minSide, orig.width + dx)
-                    let clampedH = max(minSide, orig.height - dy)
-                    newFrame.origin.y = orig.maxY - clampedH
-                    newFrame.size.width = clampedW
-                    newFrame.size.height = clampedH
+                    newW = max(minSide, orig.width + localDX)
+                    newH = max(minSide, orig.height - localDY)
                 case .bottomLeft:
-                    let clampedW = max(minSide, orig.width - dx)
-                    let clampedH = max(minSide, orig.height + dy)
-                    newFrame.origin.x = orig.maxX - clampedW
-                    newFrame.size.width = clampedW
-                    newFrame.size.height = clampedH
+                    newW = max(minSide, orig.width - localDX)
+                    newH = max(minSide, orig.height + localDY)
                 case .bottomRight:
-                    newFrame.size.width = max(minSide, orig.width + dx)
-                    newFrame.size.height = max(minSide, orig.height + dy)
+                    newW = max(minSide, orig.width + localDX)
+                    newH = max(minSide, orig.height + localDY)
                 }
             }
+
+            let anchorSignX: CGFloat
+            let anchorSignY: CGFloat
+            switch handle {
+            case .topLeft:
+                anchorSignX = 1
+                anchorSignY = 1
+            case .topRight:
+                anchorSignX = -1
+                anchorSignY = 1
+            case .bottomLeft:
+                anchorSignX = 1
+                anchorSignY = -1
+            case .bottomRight:
+                anchorSignX = -1
+                anchorSignY = -1
+            }
+            let dLocalX = anchorSignX * (orig.width - newW) / 2.0
+            let dLocalY = anchorSignY * (orig.height - newH) / 2.0
+            let newCenterX = orig.midX + (rotation == 0 ? dLocalX : (dLocalX * cosA - dLocalY * sinA))
+            let newCenterY = orig.midY + (rotation == 0 ? dLocalY : (dLocalX * sinA + dLocalY * cosA))
+            let newFrame = CGRect(
+                x: newCenterX - newW / 2.0,
+                y: newCenterY - newH / 2.0,
+                width: newW,
+                height: newH
+            )
             let origLine = initialLinePoints[id]
             viewModel.updateLayer(id: id) { layer in
                 layer.frame = newFrame
@@ -1994,6 +2626,41 @@ final class EditorCanvasNSView: NSView {
                 NSCursor.pop()
                 pushedOpenHandCursor = false
             }
+            return
+        }
+
+        if isSubjectBrushing {
+            isSubjectBrushing = false
+            needsDisplay = true
+            return
+        }
+
+        if isSubjectROIDragging {
+            isSubjectROIDragging = false
+            let dragged = subjectROICurrentRect
+            subjectROICurrentRect = nil
+            if let rect = dragged, rect.width >= 16, rect.height >= 16 {
+                let targetRect = viewModel.subjectTargetRect
+                if targetRect.width > 0, targetRect.height > 0 {
+                    let normROI = CGRect(
+                        x: (rect.minX - targetRect.minX) / targetRect.width,
+                        y: (rect.minY - targetRect.minY) / targetRect.height,
+                        width: rect.width / targetRect.width,
+                        height: rect.height / targetRect.height
+                    )
+                    viewModel.reanalyzeSubjects(regionOfInterest: normROI)
+                }
+            }
+            needsDisplay = true
+            return
+        }
+
+        if isFreehandLassoDrawing {
+            finishDraftFreehandLasso()
+            return
+        }
+
+        if isPolyLassoDrawing {
             return
         }
 
@@ -2104,7 +2771,9 @@ final class EditorCanvasNSView: NSView {
                 let props = MosaicProperties(
                     mode: viewModel.activeMosaicMode,
                     intensity: viewModel.activeMosaicIntensity,
-                    isEllipse: false
+                    isEllipse: viewModel.activeMosaicSelectionMode == .ellipse,
+                    cornerRadiusEnabled: viewModel.activeMosaicSelectionMode == .rectangle ? viewModel.activeMosaicCornerRadiusEnabled : false,
+                    cornerRadius: viewModel.activeMosaicCornerRadius
                 )
                 let layer = CanvasLayer(frame: rect, content: .mosaic(props))
                 viewModel.addLayer(layer)
@@ -2165,6 +2834,7 @@ final class EditorCanvasNSView: NSView {
         props.kind = viewModel.activeStampKind
         props.number = viewModel.nextStampNumber
         props.color = viewModel.activeStampColor
+        props.arrowStyle = viewModel.activeArrowStampStyle
         let layer = CanvasLayer(frame: frame, content: .stamp(props))
         viewModel.addLayer(layer)
         if props.kind == .circleNumber || props.kind == .squareNumber {
@@ -2196,6 +2866,11 @@ final class EditorCanvasNSView: NSView {
         case .customIcon(let props):
             if let img = viewModel.iconStore.image(for: props.iconID),
                img.size.width > 0, img.size.height > 0 {
+                return img.size.width / img.size.height
+            }
+            return fallbackFrame.width / max(fallbackFrame.height, 0.001)
+        case .image(let img, _, _):
+            if img.size.width > 0, img.size.height > 0 {
                 return img.size.width / img.size.height
             }
             return fallbackFrame.width / max(fallbackFrame.height, 0.001)
@@ -2266,6 +2941,18 @@ final class EditorCanvasNSView: NSView {
             return menu
         }
 
+        if viewModel.selectedLayerIDs.count == 1,
+           let layer = viewModel.primarySelectedLayer,
+           case .mosaic = layer.content,
+           let pts = layer.controlPoints, pts.count >= 3 {
+            if let anchorIdx = hitTestAnchorIndex(at: pt, in: layer), pts.count > 3 {
+                contextMenuAnchorIndex = anchorIdx
+                menu.addItem(withTitle: "앵커 삭제", action: #selector(deletePolygonAnchor), keyEquivalent: "")
+            } else {
+                menu.addItem(withTitle: "여기에 앵커 추가", action: #selector(addPolygonAnchor), keyEquivalent: "")
+            }
+            menu.addItem(.separator())
+        }
         if viewModel.selectedLayerIDs.count == 1,
            let layer = viewModel.primarySelectedLayer,
            case .shape(let p) = layer.content,
@@ -2416,6 +3103,221 @@ final class EditorCanvasNSView: NSView {
         needsDisplay = true
     }
 
+    func cancelDraftLasso() {
+        let hadDraft = isFreehandLassoDrawing || isPolyLassoDrawing || !draftFreehandLassoPoints.isEmpty || !draftPolyLassoPoints.isEmpty
+        isFreehandLassoDrawing = false
+        isPolyLassoDrawing = false
+        draftFreehandLassoPoints.removeAll()
+        draftPolyLassoPoints.removeAll()
+        if hadDraft {
+            hoverDocPoint = nil
+            needsDisplay = true
+        }
+    }
+
+    private func finishDraftFreehandLasso() {
+        let raw = draftFreehandLassoPoints
+        draftFreehandLassoPoints.removeAll()
+        isFreehandLassoDrawing = false
+        guard raw.count >= 3 else {
+            needsDisplay = true
+            return
+        }
+        let rawBounds = boundingRect(for: raw)
+        guard rawBounds.width >= 6, rawBounds.height >= 6 else {
+            needsDisplay = true
+            return
+        }
+        let simplified = simplifyClosedLassoPolygon(raw)
+        guard simplified.count >= 3 else {
+            needsDisplay = true
+            return
+        }
+        let props = MosaicProperties(
+            mode: viewModel.activeMosaicMode,
+            intensity: viewModel.activeMosaicIntensity,
+            isEllipse: false
+        )
+        let frame = boundingRect(for: simplified)
+        let layer = CanvasLayer(frame: frame, controlPoints: simplified, content: .mosaic(props))
+        viewModel.addLayer(layer)
+        needsDisplay = true
+    }
+
+    private func finishDraftPolyLasso() {
+        let pts = draftPolyLassoPoints
+        draftPolyLassoPoints.removeAll()
+        isPolyLassoDrawing = false
+        hoverDocPoint = nil
+        guard pts.count >= 3 else {
+            needsDisplay = true
+            return
+        }
+        let frame = boundingRect(for: pts)
+        guard frame.width >= 4, frame.height >= 4 else {
+            needsDisplay = true
+            return
+        }
+        let props = MosaicProperties(
+            mode: viewModel.activeMosaicMode,
+            intensity: viewModel.activeMosaicIntensity,
+            isEllipse: false
+        )
+        let layer = CanvasLayer(frame: frame, controlPoints: pts, content: .mosaic(props))
+        viewModel.addLayer(layer)
+        needsDisplay = true
+    }
+
+    @objc private func addPolygonAnchor() {
+        guard let id = viewModel.selectedLayerIDs.first,
+              let pt = contextMenuDocPoint else { return }
+        viewModel.pushUndoSnapshot()
+        viewModel.updateLayer(id: id) { layer in
+            guard var pts = layer.controlPoints, pts.count >= 3 else { return }
+            let hit = closestClosedPolygonEdge(to: pt, points: pts)
+            let insertIdx = hit.edgeIndex + 1
+            pts.insert(pt, at: insertIdx)
+            layer.controlPoints = pts
+            selectedAnchorIndex = insertIdx
+            layer.frame = boundingRect(for: pts)
+        }
+        needsDisplay = true
+    }
+
+    @objc private func deletePolygonAnchor() {
+        guard let id = viewModel.selectedLayerIDs.first,
+              let idx = contextMenuAnchorIndex else { return }
+        viewModel.pushUndoSnapshot()
+        viewModel.updateLayer(id: id) { layer in
+            guard var pts = layer.controlPoints, pts.count > 3, idx < pts.count else { return }
+            pts.remove(at: idx)
+            selectedAnchorIndex = nil
+            layer.controlPoints = pts
+            layer.frame = boundingRect(for: pts)
+        }
+        needsDisplay = true
+    }
+
+    private func pointInPolygon(_ pt: CGPoint, polygon: [CGPoint]) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        var inside = false
+        var j = polygon.count - 1
+        for i in 0..<polygon.count {
+            let pi = polygon[i]
+            let pj = polygon[j]
+            if ((pi.y > pt.y) != (pj.y > pt.y)) &&
+               (pt.x < (pj.x - pi.x) * (pt.y - pi.y) / (pj.y - pi.y) + pi.x) {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
+    }
+
+    private func distanceToClosedPolygon(pt: CGPoint, points: [CGPoint]) -> CGFloat {
+        return closestClosedPolygonEdge(to: pt, points: points).distance
+    }
+
+    private func closestClosedPolygonEdge(to pt: CGPoint, points: [CGPoint]) -> (edgeIndex: Int, distance: CGFloat) {
+        guard points.count >= 2 else { return (0, .greatestFiniteMagnitude) }
+        var bestIdx = 0
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for i in 0..<points.count {
+            let a = points[i]
+            let b = points[(i + 1) % points.count]
+            let d = distanceToSegment(pt: pt, a: a, b: b)
+            if d < bestDist {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        return (bestIdx, bestDist)
+    }
+
+    private func simplifyClosedLassoPolygon(_ rawPoints: [CGPoint]) -> [CGPoint] {
+        var deduped: [CGPoint] = []
+        for p in rawPoints {
+            if let last = deduped.last {
+                if hypot(p.x - last.x, p.y - last.y) >= 2.0 {
+                    deduped.append(p)
+                }
+            } else {
+                deduped.append(p)
+            }
+        }
+        if deduped.count >= 2,
+           let first = deduped.first,
+           let last = deduped.last,
+           hypot(first.x - last.x, first.y - last.y) < 2.0 {
+            deduped.removeLast()
+        }
+        guard deduped.count >= 3 else { return deduped }
+
+        let bounds = boundingRect(for: deduped)
+        let diag = hypot(bounds.width, bounds.height)
+        var epsilon = max(3.5, min(14.0, diag * 0.018))
+
+        func runClosedRDP(_ pts: [CGPoint], eps: CGFloat) -> [CGPoint] {
+            var farIdx = 0
+            var maxDist: CGFloat = -1
+            let p0 = pts[0]
+            for i in 1..<pts.count {
+                let d = hypot(pts[i].x - p0.x, pts[i].y - p0.y)
+                if d > maxDist {
+                    maxDist = d
+                    farIdx = i
+                }
+            }
+            guard farIdx > 0 else { return pts }
+            let chain1 = Array(pts[0...farIdx])
+            let chain2 = Array(pts[farIdx...]) + [pts[0]]
+            let s1 = rdpSimplify(chain1, epsilon: eps)
+            let s2 = rdpSimplify(chain2, epsilon: eps)
+            return Array(s1.dropLast()) + Array(s2.dropLast())
+        }
+
+        var result = runClosedRDP(deduped, eps: epsilon)
+        // If too few points, tighten epsilon
+        if result.count < 3 {
+            result = runClosedRDP(deduped, eps: max(1.0, epsilon * 0.35))
+        }
+        // If still very dense (> 36 anchors), gently relax epsilon for easier anchor editing
+        var attempts = 0
+        while result.count > 36 && attempts < 5 {
+            epsilon *= 1.4
+            let next = runClosedRDP(deduped, eps: epsilon)
+            if next.count >= 3 {
+                result = next
+            } else {
+                break
+            }
+            attempts += 1
+        }
+        return result.count >= 3 ? result : deduped
+    }
+
+    private func rdpSimplify(_ pts: [CGPoint], epsilon: CGFloat) -> [CGPoint] {
+        guard pts.count >= 3 else { return pts }
+        let start = pts[0]
+        let end = pts[pts.count - 1]
+        var maxDist: CGFloat = 0
+        var maxIdx = 0
+        for i in 1..<(pts.count - 1) {
+            let d = distanceToSegment(pt: pts[i], a: start, b: end)
+            if d > maxDist {
+                maxDist = d
+                maxIdx = i
+            }
+        }
+        if maxDist > epsilon {
+            let left = rdpSimplify(Array(pts[0...maxIdx]), epsilon: epsilon)
+            let right = rdpSimplify(Array(pts[maxIdx...]), epsilon: epsilon)
+            return Array(left.dropLast()) + right
+        } else {
+            return [start, end]
+        }
+    }
+
     private func distanceToSegment(pt: CGPoint, a: CGPoint, b: CGPoint) -> CGFloat {
         let abx = b.x - a.x, aby = b.y - a.y
         let abLen2 = abx * abx + aby * aby
@@ -2532,6 +3434,27 @@ final class EditorCanvasNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if viewModel.selectedTool == .mosaic && isPolyLassoDrawing {
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+                finishDraftPolyLasso()
+                return
+            } else if event.keyCode == 53 { // ESC
+                cancelDraftLasso()
+                return
+            } else if event.keyCode == 51 || event.keyCode == 117 { // Delete / Backspace
+                if draftPolyLassoPoints.count > 1 {
+                    draftPolyLassoPoints.removeLast()
+                    needsDisplay = true
+                } else {
+                    cancelDraftLasso()
+                }
+                return
+            }
+        }
+        if viewModel.selectedTool == .mosaic && isFreehandLassoDrawing && event.keyCode == 53 {
+            cancelDraftLasso()
+            return
+        }
         if viewModel.selectedTool == .polyline && !draftPolylinePoints.isEmpty {
             if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
                 finishDraftPolyline()
@@ -2571,6 +3494,36 @@ final class EditorCanvasNSView: NSView {
                 return
             }
         }
+        if viewModel.selectedTool == .removeBackground {
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+                viewModel.applySubjectBackgroundRemoval()
+                return
+            } else if event.keyCode == 53 { // ESC
+                if viewModel.subjectEditMode != .select {
+                    viewModel.subjectEditMode = .select
+                    needsDisplay = true
+                } else {
+                    viewModel.cancelSubjectSegmentation(returnToSelect: true)
+                }
+                return
+            } else if event.keyCode == 51 || event.keyCode == 117 { // Delete: undo last brush stroke
+                if !viewModel.subjectBrushStrokes.isEmpty {
+                    viewModel.undoLastSubjectBrushStroke()
+                    needsDisplay = true
+                    return
+                }
+            } else if let chars = event.charactersIgnoringModifiers {
+                if chars == "[" {
+                    viewModel.subjectBrushSize = max(5, viewModel.subjectBrushSize - 6)
+                    needsDisplay = true
+                    return
+                } else if chars == "]" {
+                    viewModel.subjectBrushSize = min(140, viewModel.subjectBrushSize + 6)
+                    needsDisplay = true
+                    return
+                }
+            }
+        }
         if event.keyCode == 49 { // Space
             if !isSpacePressed {
                 isSpacePressed = true
@@ -2604,6 +3557,14 @@ final class EditorCanvasNSView: NSView {
     }
 
     override func flagsChanged(with event: NSEvent) {
+        if isPolyLassoDrawing, let last = draftPolyLassoPoints.last, let winPt = window?.mouseLocationOutsideOfEventStream {
+            let p = convert(winPt, from: nil)
+            let rawPt = CGPoint(x: p.x / zoom, y: p.y / zoom)
+            hoverDocPoint = event.modifierFlags.contains(.shift)
+                ? constrainedPoint(from: last, to: rawPt, tool: .polyline, shift: true)
+                : rawPt
+            needsDisplay = true
+        }
         if !draftPolylinePoints.isEmpty {
             if !event.modifierFlags.contains(.command) {
                 finishDraftPolyline()

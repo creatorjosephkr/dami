@@ -62,6 +62,230 @@ struct MainEditorView: View {
                             .allowsHitTesting(false)
                         }
 
+                        if viewModel.selectedTool == .mosaic {
+                            VStack(spacing: 6) {
+                                HStack(spacing: 4) {
+                                    ForEach(MosaicSelectionMode.allCases) { mode in
+                                        let isSelected = viewModel.activeMosaicSelectionMode == mode
+                                        Button {
+                                            viewModel.activeMosaicSelectionMode = mode
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Image(systemName: mode.systemImage)
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                Text(mode.displayName)
+                                                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                                            }
+                                            .foregroundColor(isSelected ? .white : theme.primaryText)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(isSelected ? theme.accent : Color.clear)
+                                            .cornerRadius(8)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(4)
+                                .background(.ultraThinMaterial)
+                                .cornerRadius(11)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11)
+                                        .stroke(theme.border.opacity(0.8), lineWidth: 1)
+                                )
+                                .shadow(color: Color.black.opacity(0.22), radius: 8, x: 0, y: 3)
+
+                                if viewModel.activeMosaicSelectionMode == .lasso || viewModel.activeMosaicSelectionMode == .polygonalLasso {
+                                    Text(
+                                        viewModel.activeMosaicSelectionMode == .lasso
+                                        ? "드래그하여 자유 영역 지정 · 선택 도구로 앵커 포인트 이동 가능"
+                                        : "클릭: 꼭짓점 추가 (⇧ 45°) · 시작점 클릭/더블클릭/Enter: 완료 · Delete: 되돌리기 · ESC: 취소"
+                                    )
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(Color.black.opacity(0.72))
+                                    .cornerRadius(10)
+                                    .allowsHitTesting(false)
+                                }
+                                Spacer()
+                            }
+                            .padding(.top, 12)
+                        }
+
+                        if viewModel.selectedTool == .removeBackground {
+                            VStack(spacing: 6) {
+                                HStack(spacing: 6) {
+                                    if viewModel.isAnalyzingSubjects {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text("개체를 인식하는 중...")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundColor(theme.primaryText)
+                                    } else if viewModel.subjectResult != nil {
+                                        // Quick mode buttons: Select / Erase / Restore / ROI
+                                        HStack(spacing: 3) {
+                                            ForEach(SubjectEditMode.allCases) { mode in
+                                                let active = viewModel.subjectEditMode == mode
+                                                Button {
+                                                    viewModel.subjectEditMode = mode
+                                                } label: {
+                                                    HStack(spacing: 4) {
+                                                        Image(systemName: mode.systemImage)
+                                                            .font(.system(size: 11, weight: .semibold))
+                                                        Text(mode.displayName)
+                                                            .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                                    }
+                                                    .foregroundColor(active ? .white : theme.primaryText)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 5)
+                                                    .background(active ? theme.accent : Color.clear)
+                                                    .cornerRadius(7)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                        .padding(2)
+                                        .background(theme.buttonBackground.opacity(0.65))
+                                        .cornerRadius(8)
+
+                                        Divider().frame(height: 18)
+
+                                        Button {
+                                            viewModel.setSubjectShowCutoutPreview(!viewModel.subjectShowCutoutPreview)
+                                        } label: {
+                                            Image(systemName: viewModel.subjectShowCutoutPreview ? "checkerboard.rectangle" : "eye")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundColor(viewModel.subjectShowCutoutPreview ? theme.accent : theme.primaryText)
+                                                .frame(width: 26, height: 26)
+                                                .background(theme.buttonBackground)
+                                                .cornerRadius(7)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(viewModel.subjectShowCutoutPreview ? "투명 미리보기 켜짐 (클릭: 오버레이 보기)" : "오버레이 보기 (클릭: 투명 미리보기)")
+
+                                        let hasSelection = !viewModel.selectedSubjectInstances.isEmpty || viewModel.subjectBrushStrokes.contains(where: { !$0.isErase })
+
+                                        Button {
+                                            viewModel.copySelectedSubjectsToClipboard()
+                                        } label: {
+                                            Label("복사", systemImage: "doc.on.doc")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundColor(theme.primaryText)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 6)
+                                                .background(theme.buttonBackground)
+                                                .cornerRadius(8)
+                                                .opacity(hasSelection ? 1.0 : 0.45)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!hasSelection)
+                                        .help("선택한 개체만 투명 PNG로 클립보드 복사 (⌘C)")
+
+                                        Button {
+                                            viewModel.applySubjectBackgroundRemoval()
+                                        } label: {
+                                            Label("배경 제거", systemImage: "wand.and.stars")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(theme.accent)
+                                                .cornerRadius(8)
+                                                .opacity(hasSelection ? 1.0 : 0.45)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!hasSelection)
+                                        .help("선택한 개체만 남기고 배경 삭제 (Enter)")
+
+                                        Button {
+                                            viewModel.extractSelectedSubjectsAsLayer()
+                                        } label: {
+                                            Label("추출", systemImage: "square.on.square")
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundColor(theme.primaryText)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 6)
+                                                .background(theme.buttonBackground)
+                                                .cornerRadius(8)
+                                                .opacity(hasSelection ? 1.0 : 0.45)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!hasSelection)
+                                        .help("선택한 개체를 새 이미지 레이어로 분리")
+
+                                        if viewModel.subjectEditMode == .select {
+                                            Button {
+                                                viewModel.selectAllSubjectInstances()
+                                            } label: {
+                                                Text("전체 선택")
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundColor(theme.primaryText)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 6)
+                                                    .background(theme.buttonBackground)
+                                                    .cornerRadius(8)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help("인식된 모든 개체 선택 (⌘A)")
+                                        }
+                                    } else if let err = viewModel.subjectErrorMessage {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                            .foregroundColor(.orange)
+                                        Text(err)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundColor(theme.primaryText)
+                                    }
+
+                                    Button {
+                                        viewModel.cancelSubjectSegmentation(returnToSelect: true)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 24, height: 24)
+                                            .background(theme.buttonBackground.opacity(0.7))
+                                            .cornerRadius(6)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("닫기 (ESC)")
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(.ultraThinMaterial)
+                                .cornerRadius(11)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11)
+                                        .stroke(theme.border.opacity(0.8), lineWidth: 1)
+                                )
+                                .shadow(color: Color.black.opacity(0.22), radius: 8, x: 0, y: 3)
+
+                                if viewModel.subjectResult != nil {
+                                    Text({
+                                        switch viewModel.subjectEditMode {
+                                        case .select:
+                                            return "개체를 클릭해 선택/해제 · 더블클릭: 바로 복사 · 선택 후 배경 제거(Enter) 또는 복사(⌘C)"
+                                        case .erase:
+                                            return "드래그: 지저분한 배경 지우기 · [ / ]: 브러시 크기 · Delete: 브러시 되돌리기"
+                                        case .restore:
+                                            return "드래그: 잘린 개체 부분 복원 · [ / ]: 브러시 크기 · Delete: 브러시 되돌리기"
+                                        case .roi:
+                                            return "원하는 영역을 드래그하면 해당 범위 안에서 개체를 정밀하게 다시 인식합니다"
+                                        }
+                                    }())
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.72))
+                                        .cornerRadius(10)
+                                        .allowsHitTesting(false)
+                                }
+                                Spacer()
+                            }
+                            .padding(.top, 12)
+                        }
+
                         if !viewModel.statusMessage.isEmpty {
                             Text(viewModel.statusMessage)
                                 .font(.caption.weight(.medium))
@@ -158,6 +382,9 @@ struct MainEditorView: View {
                     } else if tool == .expand {
                         viewModel.croppingLayerID = nil
                         viewModel.selectedLayerIDs.removeAll()
+                    } else if tool == .removeBackground {
+                        viewModel.beginSubjectSegmentation()
+                        return
                     }
                     viewModel.selectedTool = tool
                 } label: {
@@ -167,6 +394,9 @@ struct MainEditorView: View {
                                 .frame(width: 20, height: 20)
                         } else if tool == .polyline {
                             PolylineToolIcon()
+                                .frame(width: 20, height: 20)
+                        } else if tool == .expand {
+                            ExpandToolIcon()
                                 .frame(width: 20, height: 20)
                         } else {
                             Image(systemName: tool.systemImage)
@@ -649,6 +879,53 @@ struct PolylineToolIcon: View {
                 let dot = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
                 context.fill(Path(ellipseIn: dot), with: .foreground)
             }
+        }
+    }
+}
+
+/// Crisp Lucide `expand` vector icon for the Expand (확장) tool.
+struct ExpandToolIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let s = min(size.width, size.height) / 24.0
+            let ox = (size.width - 24.0 * s) / 2.0
+            let oy = (size.height - 24.0 * s) / 2.0
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: ox + x * s, y: oy + y * s)
+            }
+
+            let style = StrokeStyle(lineWidth: 2.0 * s, lineCap: .round, lineJoin: .round)
+
+            var path = Path()
+            // Bottom-right diagonal & corner
+            path.move(to: pt(15, 15))
+            path.addLine(to: pt(21, 21))
+            path.move(to: pt(21, 16))
+            path.addLine(to: pt(21, 21))
+            path.addLine(to: pt(16, 21))
+
+            // Top-right diagonal & corner
+            path.move(to: pt(15, 9))
+            path.addLine(to: pt(21, 3))
+            path.move(to: pt(21, 8))
+            path.addLine(to: pt(21, 3))
+            path.addLine(to: pt(16, 3))
+
+            // Bottom-left diagonal & corner
+            path.move(to: pt(3, 21))
+            path.addLine(to: pt(9, 15))
+            path.move(to: pt(3, 16))
+            path.addLine(to: pt(3, 21))
+            path.addLine(to: pt(8, 21))
+
+            // Top-left diagonal & corner
+            path.move(to: pt(9, 9))
+            path.addLine(to: pt(3, 3))
+            path.move(to: pt(3, 8))
+            path.addLine(to: pt(3, 3))
+            path.addLine(to: pt(8, 3))
+
+            context.stroke(path, with: .foreground, style: style)
         }
     }
 }

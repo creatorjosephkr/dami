@@ -62,6 +62,7 @@ final class EditorViewModel: ObservableObject {
     @Published var activeStampKind: StampKind = .circleNumber
     @Published var nextStampNumber: Int = 1
     @Published var activeStampColor: CodableColor = .red
+    @Published var activeArrowStampStyle: ArrowStampStyle = .classic
     @Published var activeCustomIconID: UUID?
     @Published var activeShapeColor: CodableColor = .red
     @Published var activeShapeWidth: Double = 4
@@ -112,7 +113,10 @@ final class EditorViewModel: ObservableObject {
         }
     }
     @Published var activeMosaicMode: MosaicMode = .pixelate
-    @Published var activeMosaicIntensity: Double = 5
+    @Published var activeMosaicIntensity: Double = 10
+    @Published var activeMosaicSelectionMode: MosaicSelectionMode = .rectangle
+    @Published var activeMosaicCornerRadiusEnabled: Bool = false
+    @Published var activeMosaicCornerRadius: Double = 16
 
     // Crop state (insets in logical content points from each edge)
     @Published var croppingLayerID: UUID?
@@ -135,6 +139,47 @@ final class EditorViewModel: ObservableObject {
             return true
         }
         return false
+    }
+
+    // Subject segmentation & background removal state
+    @Published var subjectTargetLayerID: UUID?
+    @Published var subjectResult: SubjectSegmentationResult?
+    @Published var selectedSubjectInstances: Set<Int> = []
+    @Published var hoveredSubjectInstance: Int?
+    @Published var isAnalyzingSubjects: Bool = false
+    @Published var subjectErrorMessage: String?
+    @Published var subjectTrimAfterRemoval: Bool = false
+    @Published var subjectEditMode: SubjectEditMode = .select
+    @Published var subjectRefinement: SubjectMaskRefinement = .default
+    @Published var subjectBrushSize: Double = 28
+    @Published var subjectBrushStrokes: [SubjectBrushStroke] = []
+    @Published var subjectShowCutoutPreview: Bool = false
+    @Published private(set) var subjectOverlayImage: CGImage?
+    @Published private(set) var subjectLivePreviewImage: CGImage?
+    private var subjectAnalysisTask: Task<Void, Never>?
+
+    var subjectTargetRect: CGRect {
+        if let id = subjectTargetLayerID,
+           let layer = document.layers.first(where: { $0.id == id }) {
+            return layer.frame
+        }
+        return document.baseContentRect
+    }
+
+    var isSegmentingLayer: Bool {
+        if let id = subjectTargetLayerID,
+           let layer = document.layers.first(where: { $0.id == id }),
+           case .image = layer.content {
+            return true
+        }
+        return false
+    }
+
+    var canAnalyzeSubjects: Bool {
+        if let layer = primarySelectedLayer, case .image = layer.content {
+            return true
+        }
+        return document.baseImage != nil
     }
 
     // Display picker state
@@ -1264,9 +1309,355 @@ final class EditorViewModel: ObservableObject {
         showStatus("캔버스를 원본 크기로 되돌렸습니다 (\(Int(size.width)) × \(Int(size.height)) px)")
     }
 
+    // MARK: - Subject Segmentation & Background Removal
+
+    func beginSubjectSegmentation(forLayerID explicitLayerID: UUID? = nil, regionOfInterest: CGRect? = nil) {
+        subjectAnalysisTask?.cancel()
+        subjectAnalysisTask = nil
+        croppingLayerID = nil
+        resetCropInsets()
+
+        let targetLayerID: UUID?
+        let targetImage: NSImage?
+
+        if let explicitID = explicitLayerID,
+           let layer = document.layers.first(where: { $0.id == explicitID }),
+           case .image(let img, _, _) = layer.content {
+            targetLayerID = explicitID
+            targetImage = img
+        } else if selectedLayerIDs.count == 1,
+                  let layer = primarySelectedLayer,
+                  case .image(let img, _, _) = layer.content {
+            targetLayerID = layer.id
+            targetImage = img
+        } else if let base = document.baseImage {
+            targetLayerID = nil
+            targetImage = base
+            selectedLayerIDs.removeAll()
+        } else {
+            showStatus("배경을 제거할 이미지가 없습니다.")
+            return
+        }
+
+        guard let imageToAnalyze = targetImage else {
+            showStatus("배경을 제거할 이미지가 없습니다.")
+            return
+        }
+
+        subjectTargetLayerID = targetLayerID
+        subjectResult = nil
+        selectedSubjectInstances = []
+        hoveredSubjectInstance = nil
+        subjectOverlayImage = nil
+        subjectLivePreviewImage = nil
+        subjectErrorMessage = nil
+        subjectRefinement = .default
+        subjectBrushStrokes = []
+        subjectEditMode = .select
+        subjectShowCutoutPreview = false
+        isAnalyzingSubjects = true
+        selectedTool = .removeBackground
+        showStatus(regionOfInterest != nil ? "지정한 범위에서 개체를 다시 인식하는 중..." : "이미지에서 개체를 인식하는 중...")
+
+        subjectAnalysisTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await SubjectSegmentationService.analyzeSubjects(
+                    in: imageToAnalyze,
+                    targetLayerID: targetLayerID,
+                    regionOfInterest: regionOfInterest
+                )
+                guard !Task.isCancelled else { return }
+                self.isAnalyzingSubjects = false
+                self.subjectResult = result
+                self.selectedSubjectInstances = []
+                self.hoveredSubjectInstance = nil
+                self.subjectErrorMessage = nil
+                self.refreshSubjectVisuals()
+                let count = result.instanceIDs.count
+                self.showStatus("개체 \(count)개를 인식했습니다. 원하는 개체를 선택한 뒤 배경 제거 또는 복사(⌘C)를 실행하세요.")
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isAnalyzingSubjects = false
+                self.subjectResult = nil
+                self.selectedSubjectInstances = []
+                self.subjectOverlayImage = nil
+                self.subjectLivePreviewImage = nil
+                self.subjectErrorMessage = error.localizedDescription
+                self.showStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    func reanalyzeSubjects(regionOfInterest: CGRect?) {
+        beginSubjectSegmentation(forLayerID: subjectTargetLayerID, regionOfInterest: regionOfInterest)
+    }
+
+    func cancelSubjectSegmentation(returnToSelect: Bool = true) {
+        subjectAnalysisTask?.cancel()
+        subjectAnalysisTask = nil
+        isAnalyzingSubjects = false
+        subjectTargetLayerID = nil
+        subjectResult = nil
+        selectedSubjectInstances.removeAll()
+        hoveredSubjectInstance = nil
+        subjectOverlayImage = nil
+        subjectLivePreviewImage = nil
+        subjectErrorMessage = nil
+        subjectRefinement = .default
+        subjectBrushStrokes.removeAll()
+        subjectEditMode = .select
+        if returnToSelect && selectedTool == .removeBackground {
+            selectedTool = .select
+        }
+    }
+
+    func setHoveredSubjectInstance(_ instanceID: Int?) {
+        guard hoveredSubjectInstance != instanceID else { return }
+        hoveredSubjectInstance = instanceID
+        refreshSubjectOverlayOnly()
+    }
+
+    func selectSubjectInstance(_ instanceID: Int, additive: Bool) {
+        guard let result = subjectResult, result.instanceIDs.contains(instanceID) else { return }
+        if selectedSubjectInstances.contains(instanceID) {
+            selectedSubjectInstances.remove(instanceID)
+        } else {
+            selectedSubjectInstances.insert(instanceID)
+        }
+        refreshSubjectVisuals()
+    }
+
+    func toggleSubjectInstanceChip(_ instanceID: Int) {
+        guard let result = subjectResult, result.instanceIDs.contains(instanceID) else { return }
+        if selectedSubjectInstances.contains(instanceID) {
+            selectedSubjectInstances.remove(instanceID)
+        } else {
+            selectedSubjectInstances.insert(instanceID)
+        }
+        refreshSubjectVisuals()
+    }
+
+    func selectAllSubjectInstances() {
+        guard let result = subjectResult else { return }
+        selectedSubjectInstances = Set(result.instanceIDs)
+        refreshSubjectVisuals()
+        showStatus("인식된 개체 \(selectedSubjectInstances.count)개를 모두 선택했습니다.")
+    }
+
+    func updateSubjectRefinement(_ mutate: (inout SubjectMaskRefinement) -> Void) {
+        mutate(&subjectRefinement)
+        if !subjectShowCutoutPreview {
+            subjectShowCutoutPreview = true
+        }
+        refreshSubjectLivePreviewOnly()
+    }
+
+    func setSubjectShowCutoutPreview(_ show: Bool) {
+        guard subjectShowCutoutPreview != show else { return }
+        subjectShowCutoutPreview = show
+        refreshSubjectVisuals()
+    }
+
+    func beginSubjectBrushStroke(atNormalizedPoint pt: CGPoint, isErase: Bool) {
+        let targetW = max(1, subjectTargetRect.width)
+        let radiusNorm = CGFloat(subjectBrushSize / 2.0) / targetW
+        let stroke = SubjectBrushStroke(isErase: isErase, radiusNormalized: radiusNorm, points: [pt])
+        subjectBrushStrokes.append(stroke)
+        if !subjectShowCutoutPreview {
+            subjectShowCutoutPreview = true
+        }
+        refreshSubjectLivePreviewOnly()
+    }
+
+    func appendSubjectBrushPoint(_ pt: CGPoint) {
+        guard !subjectBrushStrokes.isEmpty else { return }
+        subjectBrushStrokes[subjectBrushStrokes.count - 1].points.append(pt)
+        refreshSubjectLivePreviewOnly()
+    }
+
+    func undoLastSubjectBrushStroke() {
+        guard !subjectBrushStrokes.isEmpty else { return }
+        subjectBrushStrokes.removeLast()
+        refreshSubjectLivePreviewOnly()
+        showStatus("마지막 브러시 보정을 되돌렸습니다.")
+    }
+
+    func resetSubjectRefinements() {
+        subjectRefinement = .default
+        subjectBrushStrokes.removeAll()
+        refreshSubjectVisuals()
+        showStatus("경계 및 브러시 보정을 초기화했습니다.")
+    }
+
+    private func refreshSubjectOverlayOnly() {
+        guard let result = subjectResult else {
+            subjectOverlayImage = nil
+            return
+        }
+        subjectOverlayImage = SubjectSegmentationService.buildOverlayImage(
+            for: result,
+            selectedInstances: selectedSubjectInstances,
+            hoveredInstance: hoveredSubjectInstance
+        )
+    }
+
+    private func refreshSubjectLivePreviewOnly() {
+        guard let result = subjectResult else {
+            subjectLivePreviewImage = nil
+            return
+        }
+        subjectLivePreviewImage = SubjectSegmentationService.buildLiveCutoutPreview(
+            from: result,
+            instances: selectedSubjectInstances,
+            refinement: subjectRefinement,
+            brushStrokes: subjectBrushStrokes
+        )
+    }
+
+    private func refreshSubjectVisuals() {
+        refreshSubjectOverlayOnly()
+        if subjectShowCutoutPreview {
+            refreshSubjectLivePreviewOnly()
+        } else {
+            subjectLivePreviewImage = nil
+        }
+    }
+
+    private var hasActiveSubjectSelection: Bool {
+        !selectedSubjectInstances.isEmpty || subjectBrushStrokes.contains(where: { !$0.isErase })
+    }
+
+    func copySelectedSubjectsToClipboard() {
+        guard let result = subjectResult else { return }
+        guard hasActiveSubjectSelection else {
+            showStatus("복사할 개체를 하나 이상 선택하세요.")
+            return
+        }
+        guard let extracted = SubjectSegmentationService.extractImage(
+            from: result,
+            instances: selectedSubjectInstances,
+            refinement: subjectRefinement,
+            brushStrokes: subjectBrushStrokes,
+            trimToBounds: true
+        ) else {
+            showStatus("선택한 개체를 추출하지 못했습니다.")
+            return
+        }
+        copiedLayers.removeAll()
+        copiedLayersPasteboardChangeCount = nil
+        ExportService.copyImageToClipboard(extracted.image)
+        refreshClipboardImageState(force: true)
+        showStatus("선택한 개체를 투명 PNG로 클립보드에 복사했습니다.")
+    }
+
+    func applySubjectBackgroundRemoval() {
+        guard let result = subjectResult else { return }
+        guard hasActiveSubjectSelection else {
+            showStatus("남길 개체를 하나 이상 선택하세요.")
+            return
+        }
+        guard let extracted = SubjectSegmentationService.extractImage(
+            from: result,
+            instances: selectedSubjectInstances,
+            refinement: subjectRefinement,
+            brushStrokes: subjectBrushStrokes,
+            trimToBounds: subjectTrimAfterRemoval
+        ) else {
+            showStatus("배경 제거에 실패했습니다.")
+            return
+        }
+
+        pushUndoSnapshot()
+
+        if let layerID = result.targetLayerID,
+           let idx = document.layers.firstIndex(where: { $0.id == layerID }),
+           case .image(_, let border, let shadow) = document.layers[idx].content {
+            let oldFrame = document.layers[idx].frame
+            if subjectTrimAfterRemoval {
+                let norm = extracted.normalizedCropRect
+                let newFrame = CGRect(
+                    x: oldFrame.minX + norm.minX * oldFrame.width,
+                    y: oldFrame.minY + norm.minY * oldFrame.height,
+                    width: max(16, norm.width * oldFrame.width),
+                    height: max(16, norm.height * oldFrame.height)
+                )
+                document.layers[idx].frame = newFrame
+            }
+            document.layers[idx].content = .image(extracted.image, border: border, shadow: shadow)
+            selectedLayerIDs = [layerID]
+            cancelSubjectSegmentation(returnToSelect: true)
+            showStatus("선택 이미지의 배경을 제거했습니다.")
+        } else {
+            let oldBaseRect = document.baseContentRect
+            let oldPad = document.totalPadding
+            document.baseImage = extracted.image
+            if subjectTrimAfterRemoval {
+                let norm = extracted.normalizedCropRect
+                let dx = norm.minX * oldBaseRect.width
+                let dy = norm.minY * oldBaseRect.height
+                document.contentSize = extracted.image.size
+                document.canvasExpansion = .none
+                let newPad = document.totalPadding
+                shiftAllLayers(
+                    dx: -(dx + (oldBaseRect.minX - oldPad)) + (newPad - oldPad),
+                    dy: -(dy + (oldBaseRect.minY - oldPad)) + (newPad - oldPad)
+                )
+            }
+            if settings.model.canvasBackground == .white {
+                settings.model.canvasBackground = .darkTransparent
+            }
+            cancelSubjectSegmentation(returnToSelect: true)
+            showStatus("배경을 제거했습니다. (투명 PNG 유지)")
+        }
+    }
+
+    func extractSelectedSubjectsAsLayer() {
+        guard let result = subjectResult else { return }
+        guard hasActiveSubjectSelection else {
+            showStatus("추출할 개체를 하나 이상 선택하세요.")
+            return
+        }
+        guard let extracted = SubjectSegmentationService.extractImage(
+            from: result,
+            instances: selectedSubjectInstances,
+            refinement: subjectRefinement,
+            brushStrokes: subjectBrushStrokes,
+            trimToBounds: true
+        ) else {
+            showStatus("개체 추출에 실패했습니다.")
+            return
+        }
+
+        let targetRect = subjectTargetRect
+        let norm = extracted.normalizedCropRect
+        let layerFrame = CGRect(
+            x: targetRect.minX + norm.minX * targetRect.width,
+            y: targetRect.minY + norm.minY * targetRect.height,
+            width: max(16, norm.width * targetRect.width),
+            height: max(16, norm.height * targetRect.height)
+        )
+
+        pushUndoSnapshot()
+        let newLayer = CanvasLayer(
+            frame: layerFrame,
+            rotation: 0,
+            opacity: 1.0,
+            content: .image(extracted.image, border: .none, shadow: .none)
+        )
+        document.layers.append(newLayer)
+        selectedLayerIDs = [newLayer.id]
+        cancelSubjectSegmentation(returnToSelect: true)
+        showStatus("선택한 개체를 새 레이어로 추출했습니다.")
+    }
+
     // MARK: - Copy / Cut / Paste & Save
 
     func selectAllLayers() {
+        if selectedTool == .removeBackground, subjectResult != nil {
+            selectAllSubjectInstances()
+            return
+        }
         guard !document.layers.isEmpty else { return }
         selectedLayerIDs = Set(document.layers.map(\.id))
         selectedTool = .select
@@ -1274,6 +1665,10 @@ final class EditorViewModel: ObservableObject {
     }
 
     func copyAction() {
+        if selectedTool == .removeBackground, subjectResult != nil {
+            copySelectedSubjectsToClipboard()
+            return
+        }
         if !selectedLayerIDs.isEmpty {
             copiedLayers = document.layers.filter { selectedLayerIDs.contains($0.id) }
             // Also copy rendered canvas image to system clipboard (PNG preserving transparency)

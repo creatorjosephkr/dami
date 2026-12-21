@@ -24,6 +24,18 @@ enum ExportService {
     }
 
     @MainActor
+    static func copyImageToClipboard(_ image: NSImage) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        if let pngData = CanvasRenderer.encodeImage(image, format: .png) {
+            pb.setData(pngData, forType: .png)
+        }
+        if let tiffData = image.tiffRepresentation {
+            pb.setData(tiffData, forType: .tiff)
+        }
+    }
+
+    @MainActor
     @discardableResult
     static func saveWithPanel(document: CanvasDocument, settings: AppSettings, preferredFormat: ExportImageFormat? = nil) -> Bool {
         let format = preferredFormat ?? settings.model.defaultExportFormat

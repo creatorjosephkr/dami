@@ -336,6 +336,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
     case hand
     case crop
     case expand
+    case removeBackground
     case rectangle
     case ellipse
     case line
@@ -355,6 +356,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
         case .hand: return "이동"
         case .crop: return "자르기"
         case .expand: return "확장"
+        case .removeBackground: return "배경 제거 · 개체 인식"
         case .rectangle: return "사각형"
         case .ellipse: return "원"
         case .line: return "선"
@@ -374,6 +376,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
         case .hand: return "hand.raised"
         case .crop: return "crop"
         case .expand: return "arrow.up.left.and.arrow.down.right"
+        case .removeBackground: return "wand.and.stars"
         case .rectangle: return "rectangle"
         case .ellipse: return "circle"
         case .line: return "line.diagonal"
@@ -467,6 +470,45 @@ enum StampKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum ArrowStampStyle: String, Codable, CaseIterable, Identifiable {
+    case classic
+    case notched
+    case chevron
+    case doubleChevron
+    case doubleHeaded
+    case slim
+    case circleBadge
+    case curved
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .classic: return "기본"
+        case .notched: return "꼬리 홈"
+        case .chevron: return "꺾쇠"
+        case .doubleChevron: return "이중 꺾쇠"
+        case .doubleHeaded: return "양방향"
+        case .slim: return "얇은 선"
+        case .circleBadge: return "원형 배지"
+        case .curved: return "곡선"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .classic: return "arrowshape.right.fill"
+        case .notched: return "paperplane.fill"
+        case .chevron: return "chevron.right"
+        case .doubleChevron: return "chevron.right.2"
+        case .doubleHeaded: return "arrow.left.and.right"
+        case .slim: return "arrow.right"
+        case .circleBadge: return "arrow.right.circle.fill"
+        case .curved: return "arrowshape.turn.up.right.fill"
+        }
+    }
+}
+
 enum MosaicMode: String, Codable, CaseIterable {
     case pixelate
     case blur
@@ -475,6 +517,33 @@ enum MosaicMode: String, Codable, CaseIterable {
         switch self {
         case .pixelate: return "모자이크"
         case .blur: return "블러"
+        }
+    }
+}
+
+enum MosaicSelectionMode: String, Codable, CaseIterable, Identifiable {
+    case rectangle
+    case ellipse
+    case lasso
+    case polygonalLasso
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .rectangle: return "사각형"
+        case .ellipse: return "원형"
+        case .lasso: return "올가미(Lasso)"
+        case .polygonalLasso: return "선형 올가미(Polygonal Lasso)"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .rectangle: return "rectangle.dashed"
+        case .ellipse: return "circle.dashed"
+        case .lasso: return "lasso"
+        case .polygonalLasso: return "pentagon"
         }
     }
 }
@@ -656,8 +725,43 @@ struct MosaicProperties: Codable, Equatable {
     var mode: MosaicMode
     var intensity: Double // pixel scale or blur radius
     var isEllipse: Bool
+    var cornerRadiusEnabled: Bool
+    var cornerRadius: Double
 
-    static let `default` = MosaicProperties(mode: .pixelate, intensity: 5, isEllipse: false)
+    init(
+        mode: MosaicMode,
+        intensity: Double,
+        isEllipse: Bool,
+        cornerRadiusEnabled: Bool = false,
+        cornerRadius: Double = 16
+    ) {
+        self.mode = mode
+        self.intensity = intensity
+        self.isEllipse = isEllipse
+        self.cornerRadiusEnabled = cornerRadiusEnabled
+        self.cornerRadius = cornerRadius
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode, intensity, isEllipse, cornerRadiusEnabled, cornerRadius
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decode(MosaicMode.self, forKey: .mode)
+        intensity = try c.decode(Double.self, forKey: .intensity)
+        isEllipse = try c.decode(Bool.self, forKey: .isEllipse)
+        cornerRadiusEnabled = try c.decodeIfPresent(Bool.self, forKey: .cornerRadiusEnabled) ?? false
+        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 16
+    }
+
+    static let `default` = MosaicProperties(
+        mode: .pixelate,
+        intensity: 10,
+        isEllipse: false,
+        cornerRadiusEnabled: false,
+        cornerRadius: 16
+    )
 }
 
 struct StampProperties: Codable, Equatable {
@@ -666,13 +770,45 @@ struct StampProperties: Codable, Equatable {
     var color: CodableColor
     var textColor: CodableColor
     var shadow: ShadowStyle
+    var arrowStyle: ArrowStampStyle
+
+    init(
+        kind: StampKind,
+        number: Int,
+        color: CodableColor,
+        textColor: CodableColor,
+        shadow: ShadowStyle,
+        arrowStyle: ArrowStampStyle = .classic
+    ) {
+        self.kind = kind
+        self.number = number
+        self.color = color
+        self.textColor = textColor
+        self.shadow = shadow
+        self.arrowStyle = arrowStyle
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, number, color, textColor, shadow, arrowStyle
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(StampKind.self, forKey: .kind)
+        number = try c.decode(Int.self, forKey: .number)
+        color = try c.decode(CodableColor.self, forKey: .color)
+        textColor = try c.decode(CodableColor.self, forKey: .textColor)
+        shadow = try c.decode(ShadowStyle.self, forKey: .shadow)
+        arrowStyle = try c.decodeIfPresent(ArrowStampStyle.self, forKey: .arrowStyle) ?? .classic
+    }
 
     static let `default` = StampProperties(
         kind: .circleNumber,
         number: 1,
         color: .red,
         textColor: .white,
-        shadow: ShadowStyle(isEnabled: true, mode: .directional, color: .black, opacity: 0.25, radius: 6, distance: 3, angle: 90)
+        shadow: ShadowStyle(isEnabled: true, mode: .directional, color: .black, opacity: 0.25, radius: 6, distance: 3, angle: 90),
+        arrowStyle: .classic
     )
 }
 

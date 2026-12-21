@@ -17,6 +17,8 @@ struct InspectorView: View {
                     cropInspectorSection
                 } else if viewModel.selectedTool == .expand {
                     expandInspectorSection
+                } else if viewModel.selectedTool == .removeBackground {
+                    subjectSegmentationInspectorSection
                 } else if let layer = viewModel.primarySelectedLayer {
                     selectedLayerHeader(layer)
                     arrangeAndAlignSection
@@ -27,6 +29,9 @@ struct InspectorView: View {
                 } else {
                     if viewModel.selectedTool == .stamp {
                         stampToolInspectorSection
+                        Divider()
+                    } else if viewModel.selectedTool == .mosaic {
+                        mosaicToolInspectorSection
                         Divider()
                     }
                     documentInspectorSection
@@ -341,6 +346,16 @@ struct InspectorView: View {
                     set: { v in updateStamp(id: layer.id) { $0.number = v } }
                 ), in: 1...99)
             }
+            if props.kind == .arrowRight {
+                arrowStampStylePicker(selected: props.arrowStyle) { style in
+                    viewModel.activeArrowStampStyle = style
+                    viewModel.updateSelectedStamps { _, p in
+                        if p.kind == .arrowRight {
+                            p.arrowStyle = style
+                        }
+                    }
+                }
+            }
             colorRow("배경 색", color: props.color) { c in
                 viewModel.updateSelectedStamps { _, p in p.color = c }
             }
@@ -360,8 +375,48 @@ struct InspectorView: View {
             sliderRow("크기", value: settings.model.defaultStampSize, range: 16...240) { v in
                 settings.model.defaultStampSize = v
             }
+            if viewModel.activeStampKind == .arrowRight {
+                arrowStampStylePicker(selected: viewModel.activeArrowStampStyle) { style in
+                    viewModel.activeArrowStampStyle = style
+                }
+            }
             colorRow("배경 색", color: viewModel.activeStampColor) { c in
                 viewModel.activeStampColor = c
+            }
+        }
+    }
+
+    private func arrowStampStylePicker(
+        selected: ArrowStampStyle,
+        onSelect: @escaping (ArrowStampStyle) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("화살표 모양")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                ForEach(ArrowStampStyle.allCases) { style in
+                    let isSelected = selected == style
+                    Button {
+                        onSelect(style)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: style.systemImage)
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 18)
+                            Text(style.displayName)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundColor(isSelected ? .white : theme.primaryText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(isSelected ? theme.accent : theme.buttonBackground)
+                        .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -382,8 +437,78 @@ struct InspectorView: View {
         }
     }
 
+    private var mosaicToolInspectorSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("모자이크 / 블러 도구")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+
+            Text("영역 지정 방식")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            VStack(spacing: 4) {
+                ForEach(MosaicSelectionMode.allCases) { mode in
+                    let isSelected = viewModel.activeMosaicSelectionMode == mode
+                    Button {
+                        viewModel.activeMosaicSelectionMode = mode
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: mode.systemImage)
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 16)
+                            Text(mode.displayName)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                            Spacer()
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                        }
+                        .foregroundColor(isSelected ? .white : theme.primaryText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(isSelected ? theme.accent : theme.buttonBackground)
+                        .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Picker("효과", selection: $viewModel.activeMosaicMode) {
+                ForEach(MosaicMode.allCases, id: \.self) { m in
+                    Text(m.displayName).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            sliderRow("강도", value: viewModel.activeMosaicIntensity, range: 4...45) { v in
+                viewModel.activeMosaicIntensity = v
+            }
+
+            if viewModel.activeMosaicSelectionMode == .rectangle {
+                Toggle("모서리 라운드", isOn: $viewModel.activeMosaicCornerRadiusEnabled)
+                if viewModel.activeMosaicCornerRadiusEnabled {
+                    sliderRow("라운드", value: viewModel.activeMosaicCornerRadius, range: 0...60) { v in
+                        viewModel.activeMosaicCornerRadius = v
+                    }
+                }
+            }
+
+            if viewModel.activeMosaicSelectionMode == .lasso {
+                Text("드래그로 자유 영역 지정 (꺾인 지점이 앵커로 생성됩니다)")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            } else if viewModel.activeMosaicSelectionMode == .polygonalLasso {
+                Text("클릭: 꼭짓점 추가 (⇧ 45°)\n시작점 클릭 · 더블클릭 · Enter: 완료\nDelete: 마지막 점 취소 · ESC: 취소")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
     private func mosaicInspector(id: UUID, props: MosaicProperties) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isPolygonMosaic = (viewModel.document.layers.first(where: { $0.id == id })?.controlPoints?.count ?? 0) >= 3
+        return VStack(alignment: .leading, spacing: 8) {
             Text("모자이크 / 블러")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
@@ -399,10 +524,27 @@ struct InspectorView: View {
             sliderRow("강도", value: props.intensity, range: 4...45) { v in
                 updateMosaic(id: id) { $0.intensity = v }
             }
-            Toggle("원형 영역", isOn: Binding(
-                get: { props.isEllipse },
-                set: { v in updateMosaic(id: id) { $0.isEllipse = v } }
-            ))
+            if isPolygonMosaic {
+                Text("선택 도구에서 앵커 드래그: 위치 이동 (⇧ 45°)\n선분 더블클릭/우클릭: 앵커 추가 · 앵커 우클릭: 삭제")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            } else {
+                Toggle("원형 영역", isOn: Binding(
+                    get: { props.isEllipse },
+                    set: { v in updateMosaic(id: id) { $0.isEllipse = v } }
+                ))
+                if !props.isEllipse {
+                    Toggle("모서리 라운드", isOn: Binding(
+                        get: { props.cornerRadiusEnabled },
+                        set: { v in updateMosaic(id: id) { $0.cornerRadiusEnabled = v } }
+                    ))
+                    if props.cornerRadiusEnabled {
+                        sliderRow("라운드", value: props.cornerRadius, range: 0...60) { v in
+                            updateMosaic(id: id) { $0.cornerRadius = v }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -411,6 +553,20 @@ struct InspectorView: View {
             Text("삽입 이미지 속성")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
+
+            Button {
+                viewModel.beginSubjectSegmentation(forLayerID: id)
+            } label: {
+                Label("배경 제거 · 개체 인식", systemImage: "wand.and.stars")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background(theme.accent.opacity(0.16))
+                    .foregroundColor(theme.accent)
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .help("이 이미지에서 개체를 인식해 복사하거나 배경을 제거합니다")
+
             borderEditor("테두리 & 라운드", border: border) { b in
                 viewModel.updateLayer(id: id) { $0.content = .image(image, border: b, shadow: shadow) }
             }
@@ -676,6 +832,262 @@ struct InspectorView: View {
         .opacity(viewModel.hasContent ? 1.0 : 0.5)
     }
 
+    private var subjectSegmentationInspectorSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("배경 제거 · 개체 인식")
+                    .font(.headline)
+                Spacer()
+                Text(viewModel.isSegmentingLayer ? "선택 레이어" : "기본 이미지")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(theme.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(theme.accent.opacity(0.14))
+                    .cornerRadius(4)
+            }
+
+            if viewModel.isAnalyzingSubjects {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Apple Vision으로 개체를 인식하는 중...")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.vertical, 8)
+            } else if let errorMsg = viewModel.subjectErrorMessage {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(errorMsg, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                    Button("다시 시도") {
+                        viewModel.beginSubjectSegmentation(forLayerID: viewModel.subjectTargetLayerID)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            } else if let result = viewModel.subjectResult {
+                HStack {
+                    Text("인식된 개체 (\(viewModel.selectedSubjectInstances.count)/\(result.instanceIDs.count) 선택)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    if result.instanceIDs.count > 1 {
+                        Button("전체 선택") {
+                            viewModel.selectAllSubjectInstances()
+                        }
+                        .font(.caption2.weight(.medium))
+                        .buttonStyle(.plain)
+                        .foregroundColor(theme.accent)
+                    }
+                }
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(Array(result.instanceIDs.enumerated()), id: \.element) { orderIdx, instanceID in
+                        let isSelected = viewModel.selectedSubjectInstances.contains(instanceID)
+                        let isHovered = viewModel.hoveredSubjectInstance == instanceID
+                        Button {
+                            viewModel.toggleSubjectInstanceChip(instanceID)
+                        } label: {
+                            VStack(spacing: 4) {
+                                ZStack(alignment: .topTrailing) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(Color.secondary.opacity(0.14))
+                                        if let thumb = result.instanceThumbnails[instanceID] {
+                                            Image(nsImage: thumb)
+                                                .resizable()
+                                                .scaledToFit()
+                                                .padding(4)
+                                        } else {
+                                            Image(systemName: "sparkles")
+                                                .foregroundColor(.secondary)
+                                        }
+                                    }
+                                    .frame(height: 62)
+
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(isSelected ? theme.accent : .secondary)
+                                        .padding(4)
+                                }
+
+                                Text("개체 \(orderIdx + 1)")
+                                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                    .foregroundColor(isSelected ? theme.primaryText : .secondary)
+                            }
+                            .padding(5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(isSelected ? theme.accent.opacity(0.14) : theme.surfaceBackground)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(
+                                        isSelected ? theme.accent : (isHovered ? Color.yellow : theme.border),
+                                        lineWidth: isSelected ? 1.5 : 1
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            viewModel.setHoveredSubjectInstance(hovering ? instanceID : nil)
+                        }
+                    }
+                }
+
+                Divider()
+
+                // Preview & Edit Mode
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("작업 도구")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Toggle("투명 미리보기", isOn: Binding(
+                            get: { viewModel.subjectShowCutoutPreview },
+                            set: { viewModel.setSubjectShowCutoutPreview($0) }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.caption2)
+                    }
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
+                        ForEach(SubjectEditMode.allCases) { mode in
+                            let isActive = viewModel.subjectEditMode == mode
+                            Button {
+                                viewModel.subjectEditMode = mode
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: mode.systemImage)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .frame(width: 14)
+                                    Text(mode.displayName)
+                                        .font(.system(size: 11, weight: isActive ? .semibold : .regular))
+                                    Spacer(minLength: 0)
+                                }
+                                .foregroundColor(isActive ? .white : theme.primaryText)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(isActive ? theme.accent : theme.buttonBackground)
+                                .cornerRadius(6)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if viewModel.subjectEditMode == .erase || viewModel.subjectEditMode == .restore {
+                        sliderRow("브러시 크기", value: viewModel.subjectBrushSize, range: 5...140) { v in
+                            viewModel.subjectBrushSize = v
+                        }
+                        HStack(spacing: 6) {
+                            Button {
+                                viewModel.undoLastSubjectBrushStroke()
+                            } label: {
+                                Label("브러시 되돌리기", systemImage: "arrow.uturn.backward")
+                                    .font(.caption2)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(viewModel.subjectBrushStrokes.isEmpty)
+                        }
+                    }
+
+                    if result.regionOfInterest != nil {
+                        Button {
+                            viewModel.reanalyzeSubjects(regionOfInterest: nil)
+                        } label: {
+                            Label("전체 이미지 범위로 재인식", systemImage: "arrow.counterclockwise")
+                                .font(.caption2)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
+                Divider()
+
+                // Fine Mask Refinement Sliders
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("경계 세부 보정")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        if !viewModel.subjectRefinement.isDefault || !viewModel.subjectBrushStrokes.isEmpty {
+                            Button("초기화") {
+                                viewModel.resetSubjectRefinements()
+                            }
+                            .font(.caption2.weight(.medium))
+                            .buttonStyle(.plain)
+                            .foregroundColor(theme.accent)
+                        }
+                    }
+
+                    sliderRow("경계 민감도", value: viewModel.subjectRefinement.threshold * 100.0, range: 5...95) { v in
+                        viewModel.updateSubjectRefinement { $0.threshold = v / 100.0 }
+                    }
+                    sliderRow("외곽선 축소/확장", value: viewModel.subjectRefinement.edgeShift, range: -12...12) { v in
+                        viewModel.updateSubjectRefinement { $0.edgeShift = v }
+                    }
+                    sliderRow("경계 부드럽게", value: viewModel.subjectRefinement.feather, range: 0...10) { v in
+                        viewModel.updateSubjectRefinement { $0.feather = v }
+                    }
+
+                    Text("잔여 테두리가 남으면 민감도를 올리거나 외곽선을 음수(-)로 줄이고, 지우개 브러시로 바로 닦아낼 수 있습니다.")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                Toggle("배경 제거 시 여백 자동 자르기", isOn: $viewModel.subjectTrimAfterRemoval)
+                    .font(.caption)
+
+                VStack(spacing: 6) {
+                    Button {
+                        viewModel.applySubjectBackgroundRemoval()
+                    } label: {
+                        Label("배경 제거 (개체만 남기기)", systemImage: "wand.and.stars")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.selectedSubjectInstances.isEmpty && !viewModel.subjectBrushStrokes.contains(where: { !$0.isErase }))
+
+                    Button {
+                        viewModel.copySelectedSubjectsToClipboard()
+                    } label: {
+                        Label("선택 개체 복사 (⌘C)", systemImage: "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(viewModel.selectedSubjectInstances.isEmpty && !viewModel.subjectBrushStrokes.contains(where: { !$0.isErase }))
+
+                    Button {
+                        viewModel.extractSelectedSubjectsAsLayer()
+                    } label: {
+                        Label("새 레이어로 추출", systemImage: "square.on.square")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(viewModel.selectedSubjectInstances.isEmpty && !viewModel.subjectBrushStrokes.contains(where: { !$0.isErase }))
+
+                    Button("취소") {
+                        viewModel.cancelSubjectSegmentation(returnToSelect: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                Text("배경을 제거할 이미지를 불러온 뒤 실행해 주세요.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
     private var documentInspectorSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("캔버스 설정")
@@ -690,6 +1102,21 @@ struct InspectorView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+            }
+
+            if viewModel.document.baseImage != nil {
+                Button {
+                    viewModel.beginSubjectSegmentation(forLayerID: nil)
+                } label: {
+                    Label("배경 제거 · 개체 인식", systemImage: "wand.and.stars")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .background(theme.accent.opacity(0.16))
+                        .foregroundColor(theme.accent)
+                        .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+                .help("이미지에서 개체를 자동 인식해 복사하거나 배경을 투명하게 제거합니다")
             }
             Divider()
 
@@ -845,7 +1272,11 @@ struct InspectorView: View {
                 viewModel.croppingLayerID = nil
                 viewModel.selectedTool = .expand
             } label: {
-                Label("확장 도구 열기 (드래그 / px · %)", systemImage: "arrow.up.left.and.arrow.down.right")
+                HStack(spacing: 6) {
+                    ExpandToolIcon()
+                        .frame(width: 14, height: 14)
+                    Text("확장 도구 열기 (드래그 / px · %)")
+                }
                     .font(.system(size: 11, weight: .medium))
                     .frame(maxWidth: .infinity, minHeight: 26)
                     .background(theme.accent.opacity(0.14))

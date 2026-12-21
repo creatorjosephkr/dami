@@ -599,6 +599,9 @@ struct ToolsHelpView: View {
         } else if item.tool == .polyline {
             PolylineToolIcon()
                 .frame(width: 20, height: 20)
+        } else if item.tool == .expand {
+            ExpandToolIcon()
+                .frame(width: 20, height: 20)
         } else {
             Image(systemName: item.systemImage)
                 .font(.system(size: 17, weight: .medium))
