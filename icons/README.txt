@@ -1,1 +1,1 @@
-Dami app icon, bigger window version.
+Dami app icon, slightly darker background version.

@@ -940,7 +940,11 @@ struct InspectorView: View {
 
     private func updateShape(id: UUID, _ mutate: (inout ShapeProperties) -> Void) {
         viewModel.updateLayer(id: id) { layer in
-            if case .shape(var p) = layer.content { mutate(&p); layer.content = .shape(p) }
+            if case .shape(var p) = layer.content {
+                mutate(&p)
+                layer.content = .shape(p)
+                viewModel.recordShapeDefaults(from: p)
+            }
         }
     }
     private func updateText(id: UUID, _ mutate: (inout TextProperties) -> Void) {

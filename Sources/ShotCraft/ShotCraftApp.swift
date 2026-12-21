@@ -12,10 +12,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     private var barExpandedSize: NSSize = NSSize(width: 820, height: 50)
     private var barCollapsedSize: NSSize = NSSize(width: 190, height: 50)
     private var barShrinkWorkItem: DispatchWorkItem?
+    private var barExpandFinalizeWorkItem: DispatchWorkItem?
     private var barExpandEndTime: Date = .distantPast
     private var barAnimationGeneration: Int = 0
     private var barLogicalCenterX: CGFloat?
     private var barLogicalCenterY: CGFloat?
+    private var isCaptureBarDockedToEditor: Bool = false
+    private var barDockWorkItem: DispatchWorkItem?
+    private var barFollowWorkItem: DispatchWorkItem?
     var barWindow: NSWindow?
 
     private enum BarHorizontalAnchor {
@@ -23,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         case center
     }
     var editorWindow: NSWindow?
+    var openProjectWin: NSWindow?
     var settingsWindow: NSWindow?
     var sponsorWindow: NSWindow?
 
@@ -31,6 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         _ = EmbeddedFontManager.shared
         viewModel.onRequestShowEditor = { [weak self] in
             self?.openEditorWindow()
+        }
+        viewModel.onRequestShowOpenProject = { [weak self] in
+            self?.openProjectWindow()
         }
         viewModel.onProjectURLChanged = { [weak self] url in
             self?.updateEditorWindowTitle(for: url)
@@ -99,6 +107,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             self?.handleCaptureBarCardSizeChanged(size)
         }
         barState.onUserDragged = { [weak self] in
+            self?.isCaptureBarDockedToEditor = false
+            self?.barDockWorkItem?.cancel()
+            self?.barDockWorkItem = nil
+            self?.barFollowWorkItem?.cancel()
+            self?.barFollowWorkItem = nil
             if let frame = self?.barWindow?.frame {
                 self?.barLogicalCenterX = frame.midX
                 self?.barLogicalCenterY = frame.midY
@@ -169,6 +182,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
         barShrinkWorkItem?.cancel()
         barShrinkWorkItem = nil
+        barExpandFinalizeWorkItem?.cancel()
+        barExpandFinalizeWorkItem = nil
         barAnimationGeneration += 1
         let gen = barAnimationGeneration
 
@@ -181,13 +196,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             applyCaptureBarWindowSize(targetSize, to: window, hosting: hosting, horizontalAnchor: .leading)
 
             if animated {
-                barExpandEndTime = Date().addingTimeInterval(0.48)
-                withAnimation(.timingCurve(0.42, 0.0, 0.22, 1.0, duration: 0.42)) {
+                let expandDuration = 0.42
+                barExpandEndTime = Date().addingTimeInterval(expandDuration + 0.06)
+                withAnimation(.timingCurve(0.42, 0.0, 0.22, 1.0, duration: expandDuration)) {
                     barState.isExpanded = true
                 }
+                let finalize = DispatchWorkItem { [weak self] in
+                    guard let self,
+                          self.barAnimationGeneration == gen,
+                          self.barState.isExpanded,
+                          let win = self.barWindow,
+                          let host = win.contentView else { return }
+                    self.barExpandFinalizeWorkItem = nil
+                    self.barExpandEndTime = .distantPast
+                    // Fit window tightly to the actual rendered card size (no leftover right margin)
+                    self.applyCaptureBarWindowSize(self.barExpandedSize, to: win, hosting: host, horizontalAnchor: .leading)
+                }
+                barExpandFinalizeWorkItem = finalize
+                DispatchQueue.main.asyncAfter(deadline: .now() + expandDuration + 0.06, execute: finalize)
             } else {
                 barExpandEndTime = .distantPast
                 barState.isExpanded = true
+                applyCaptureBarWindowSize(barExpandedSize, to: window, hosting: hosting, horizontalAnchor: .leading)
             }
         } else {
             let collapseDuration = 0.34
@@ -243,9 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         hosting: NSView,
         horizontalAnchor: BarHorizontalAnchor
     ) {
-        let evenWidth = CGFloat((Int(ceil(rawSize.width)) + 1) & ~1)
-        let evenHeight = CGFloat((Int(ceil(rawSize.height)) + 1) & ~1)
-        let newSize = NSSize(width: evenWidth, height: evenHeight)
+        let newSize = NSSize(width: ceil(rawSize.width), height: ceil(rawSize.height))
         let oldFrame = window.frame
         guard abs(oldFrame.width - newSize.width) > 0.5 || abs(oldFrame.height - newSize.height) > 0.5 else {
             return
@@ -279,9 +307,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
     func openEditorWindow() {
         if let existing = editorWindow {
+            let wasVisible = existing.isVisible && viewModel.isEditorWindowVisible
             viewModel.isEditorWindowVisible = true
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            if !wasVisible {
+                collapseAndDockCaptureBar(to: existing)
+            }
             return
         }
 
@@ -289,8 +321,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             .frame(minWidth: 1080, minHeight: 640)
         let hosting = NSHostingView(rootView: editorView)
 
+        let desiredHeight: CGFloat = 900
+        let screenMaxHeight = (NSScreen.main ?? NSScreen.screens.first)
+            .map { $0.visibleFrame.height - 36 } ?? desiredHeight
+        let initialHeight = max(640, min(desiredHeight, screenMaxHeight))
+
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1384, height: 736),
+            contentRect: NSRect(x: 0, y: 0, width: 1464, height: initialHeight),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -308,6 +345,144 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         editorWindow = window
         viewModel.isEditorWindowVisible = true
         updateEditorWindowTitle(for: viewModel.currentProjectURL)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        collapseAndDockCaptureBar(to: window)
+    }
+
+    private func dockedBarOrigin(for editor: NSWindow, barSize: NSSize) -> NSPoint {
+        let ef = editor.frame
+        let vf = (editor.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let isFullScreen = editor.styleMask.contains(.fullScreen)
+        let hasRoomAboveEditor = !isFullScreen && (ef.maxY + 8 + barSize.height <= vf.maxY)
+
+        if hasRoomAboveEditor {
+            let x = min(max(ef.minX, vf.minX), vf.maxX - barSize.width)
+            let y = ef.maxY + 8
+            return NSPoint(x: x.rounded(), y: y.rounded())
+        } else {
+            // Fullscreen or no vertical space above editor -> screen top-center
+            let x = min(max(vf.midX - barSize.width / 2, vf.minX), vf.maxX - barSize.width)
+            let y = vf.maxY - barSize.height - 12
+            return NSPoint(x: x.rounded(), y: y.rounded())
+        }
+    }
+
+    private func scheduleDockedCaptureBarFollow() {
+        guard isCaptureBarDockedToEditor,
+              barDockWorkItem == nil,
+              let editor = editorWindow,
+              editor.isVisible,
+              !editor.isMiniaturized,
+              barWindow != nil else { return }
+
+        barFollowWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self, weak editor] in
+            guard let self,
+                  self.isCaptureBarDockedToEditor,
+                  let ed = editor,
+                  ed.isVisible,
+                  !ed.isMiniaturized,
+                  let bar = self.barWindow else { return }
+
+            self.barFollowWorkItem = nil
+            let targetSize = bar.frame.size
+            let targetOrigin = self.dockedBarOrigin(for: ed, barSize: targetSize)
+            guard hypot(bar.frame.minX - targetOrigin.x, bar.frame.minY - targetOrigin.y) > 0.5 else {
+                return
+            }
+
+            let targetFrame = NSRect(origin: targetOrigin, size: targetSize)
+            self.barLogicalCenterX = targetFrame.midX
+            self.barLogicalCenterY = targetFrame.midY
+
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.36
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.42, 0.0, 0.22, 1.0)
+                bar.animator().setFrame(targetFrame, display: true)
+            }
+        }
+        barFollowWorkItem = work
+        // Wait until window stops moving, then gently glide over with ease-in-out
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+    }
+
+    private func collapseAndDockCaptureBar(to editor: NSWindow) {
+        guard barWindow != nil else { return }
+        barDockWorkItem?.cancel()
+        barDockWorkItem = nil
+        barFollowWorkItem?.cancel()
+        barFollowWorkItem = nil
+
+        let moveToEditorTopLeft: (Int) -> Void = { [weak self, weak editor] expectedGen in
+            guard let self,
+                  self.barAnimationGeneration == expectedGen,
+                  !self.barState.isExpanded,
+                  let bar = self.barWindow,
+                  let ed = editor,
+                  let host = bar.contentView else { return }
+
+            self.barDockWorkItem = nil
+            let targetSize = NSSize(width: ceil(self.barCollapsedSize.width), height: ceil(self.barCollapsedSize.height))
+            let targetOrigin = self.dockedBarOrigin(for: ed, barSize: targetSize)
+
+            let targetFrame = NSRect(origin: targetOrigin, size: targetSize)
+            host.setFrameSize(targetSize)
+            self.barLogicalCenterX = targetFrame.midX
+            self.barLogicalCenterY = targetFrame.midY
+            self.isCaptureBarDockedToEditor = true
+
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.36
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.42, 0.0, 0.22, 1.0)
+                bar.animator().setFrame(targetFrame, display: true)
+            }
+        }
+
+        if barState.isExpanded {
+            setCaptureBarExpanded(false, animated: true)
+            let gen = barAnimationGeneration
+            let work = DispatchWorkItem {
+                moveToEditorTopLeft(gen)
+            }
+            barDockWorkItem = work
+            // Wait for collapse + shrink animation to complete, then smoothly slide onto editor top-left
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+        } else {
+            let gen = barAnimationGeneration
+            moveToEditorTopLeft(gen)
+        }
+    }
+
+    func openProjectWindow() {
+        if let existing = openProjectWin {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let projectView = OpenProjectWindowView(
+            viewModel: viewModel,
+            onClose: { [weak self] in
+                self?.openProjectWin?.close()
+            }
+        )
+        let hosting = NSHostingView(rootView: projectView)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "프로젝트 열기"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: AppSettings.shared.model.appTheme.nsAppearanceName)
+        window.contentView = hosting
+        window.center()
+
+        openProjectWin = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -397,9 +572,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         return true
     }
 
+    func windowDidMove(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === editorWindow {
+            scheduleDockedCaptureBarFollow()
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === editorWindow {
+            scheduleDockedCaptureBarFollow()
+        }
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === editorWindow {
+            scheduleDockedCaptureBarFollow()
+        }
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === editorWindow {
+            scheduleDockedCaptureBarFollow()
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let win = notification.object as? NSWindow, win === editorWindow {
             viewModel.isEditorWindowVisible = false
+            isCaptureBarDockedToEditor = false
+            barDockWorkItem?.cancel()
+            barDockWorkItem = nil
+            barFollowWorkItem?.cancel()
+            barFollowWorkItem = nil
+            if barWindow != nil && !barState.isExpanded {
+                setCaptureBarExpanded(true, animated: true)
+            }
         }
     }
 }

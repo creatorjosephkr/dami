@@ -78,6 +78,11 @@ struct CanvasEditorView: NSViewRepresentable {
             clipView.scroll(to: newOrigin)
             scrollView.reflectScrolledClipView(clipView)
         }
+        if context.coordinator.lastSelectedTool != viewModel.selectedTool {
+            context.coordinator.lastSelectedTool = viewModel.selectedTool
+            canvasView.window?.invalidateCursorRects(for: canvasView)
+            canvasView.syncToolCursorIfHovered()
+        }
         canvasView.needsDisplay = true
     }
 
@@ -88,6 +93,7 @@ struct CanvasEditorView: NSViewRepresentable {
     final class Coordinator {
         weak var canvasView: EditorCanvasNSView?
         var lastCenterTrigger: Int = 0
+        var lastSelectedTool: ToolKind = .select
     }
 }
 
@@ -224,8 +230,13 @@ final class EditorCanvasNSView: NSView {
         let localPt = convert(sender.draggingLocation, from: nil)
         let docPt = CGPoint(x: localPt.x / zoom, y: localPt.y / zoom)
 
-        let size: CGFloat = 64
-        let frame = CGRect(x: docPt.x - size / 2, y: docPt.y - size / 2, width: size, height: size)
+        let iconSize = defaultCustomIconSize(for: iconID, maxSide: 64)
+        let frame = CGRect(
+            x: docPt.x - iconSize.width / 2,
+            y: docPt.y - iconSize.height / 2,
+            width: iconSize.width,
+            height: iconSize.height
+        )
         let props = CustomIconProperties(
             iconID: iconID,
             tintEnabled: false,
@@ -294,25 +305,19 @@ final class EditorCanvasNSView: NSView {
             let tool = viewModel.selectedTool
             if tool == .line || tool == .arrow {
                 let kind: ShapeKind = tool == .line ? .line : .arrow
-                var props = ShapeProperties.default(kind: kind)
-                props.strokeColor = viewModel.activeShapeColor
-                props.strokeWidth = viewModel.activeShapeWidth
+                let props = viewModel.defaultShapeProperties(for: kind)
                 let rect = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(c.x - s.x), height: abs(c.y - s.y)).insetBy(dx: -12, dy: -12)
                 let previewLayer = CanvasLayer(frame: rect, startPoint: s, endPoint: c, content: .shape(props))
                 CanvasRenderer.drawLayer(previewLayer, cg: cg)
             } else if tool == .polyline {
-                var props = ShapeProperties.default(kind: .polyline)
-                props.strokeColor = viewModel.activeShapeColor
-                props.strokeWidth = viewModel.activeShapeWidth
+                let props = viewModel.defaultShapeProperties(for: .polyline)
                 let pts = [s, c]
                 let frame = boundingRect(for: pts).insetBy(dx: -12, dy: -12)
                 let previewLayer = CanvasLayer(frame: frame, controlPoints: pts, content: .shape(props))
                 CanvasRenderer.drawLayer(previewLayer, cg: cg)
                 drawAnchorHandles(points: pts, cg: cg)
             } else if tool == .curvedArrow {
-                var props = ShapeProperties.default(kind: .curvedArrow)
-                props.strokeColor = viewModel.activeShapeColor
-                props.strokeWidth = viewModel.activeShapeWidth
+                let props = viewModel.defaultShapeProperties(for: .curvedArrow)
                 let pts = [s, c]
                 let frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
                 let previewLayer = CanvasLayer(frame: frame, controlPoints: pts, content: .shape(props))
@@ -320,9 +325,7 @@ final class EditorCanvasNSView: NSView {
                 drawAnchorHandles(points: pts, cg: cg)
             } else if tool == .rectangle || tool == .ellipse {
                 let kind: ShapeKind = tool == .rectangle ? .rectangle : .ellipse
-                var props = ShapeProperties.default(kind: kind)
-                props.strokeColor = viewModel.activeShapeColor
-                props.strokeWidth = viewModel.activeShapeWidth
+                let props = viewModel.defaultShapeProperties(for: kind)
                 let rect = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(c.x - s.x), height: abs(c.y - s.y))
                 let previewLayer = CanvasLayer(frame: rect, content: .shape(props))
                 CanvasRenderer.drawLayer(previewLayer, cg: cg)
@@ -344,9 +347,7 @@ final class EditorCanvasNSView: NSView {
                 previewPts.append(hover)
             }
             if previewPts.count >= 2 {
-                var props = ShapeProperties.default(kind: .polyline)
-                props.strokeColor = viewModel.activeShapeColor
-                props.strokeWidth = viewModel.activeShapeWidth
+                let props = viewModel.defaultShapeProperties(for: .polyline)
                 let frame = boundingRect(for: previewPts).insetBy(dx: -12, dy: -12)
                 let previewLayer = CanvasLayer(frame: frame, controlPoints: previewPts, content: .shape(props))
                 CanvasRenderer.drawLayer(previewLayer, cg: cg)
@@ -911,10 +912,104 @@ final class EditorCanvasNSView: NSView {
 
     // MARK: - Mouse Events
 
+    private var isStampPlacementTool: Bool {
+        viewModel.selectedTool == .stamp || viewModel.selectedTool == .customIcon
+    }
+
+    private static let stampCursor: NSCursor = {
+        let size = NSSize(width: 28, height: 28)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        guard let cg = NSGraphicsContext.current?.cgContext else {
+            image.unlockFocus()
+            return .crosshair
+        }
+
+        cg.setLineCap(.round)
+        cg.setLineJoin(.round)
+
+        let bodyPath = CGMutablePath()
+        // Stamp handle knob
+        bodyPath.addEllipse(in: CGRect(x: 9.5, y: 16.5, width: 9.0, height: 8.5))
+        // Tapered neck connecting knob to base
+        bodyPath.move(to: CGPoint(x: 11.6, y: 17.8))
+        bodyPath.addQuadCurve(to: CGPoint(x: 9.2, y: 11.8), control: CGPoint(x: 11.4, y: 14.0))
+        bodyPath.addLine(to: CGPoint(x: 18.8, y: 11.8))
+        bodyPath.addQuadCurve(to: CGPoint(x: 16.4, y: 17.8), control: CGPoint(x: 16.6, y: 14.0))
+        bodyPath.closeSubpath()
+        // Stamp base block
+        bodyPath.addRoundedRect(in: CGRect(x: 4.5, y: 7.4, width: 19.0, height: 4.8), cornerWidth: 1.8, cornerHeight: 1.8)
+        // Bottom rubber ink pad
+        bodyPath.addRoundedRect(in: CGRect(x: 6.2, y: 3.8, width: 15.6, height: 2.6), cornerWidth: 0.9, cornerHeight: 0.9)
+
+        // Outer white halo for contrast on both light and dark canvases
+        cg.addPath(bodyPath)
+        cg.setStrokeColor(NSColor.white.cgColor)
+        cg.setLineWidth(3.0)
+        cg.strokePath()
+
+        // Crisp dark charcoal fill
+        cg.addPath(bodyPath)
+        cg.setFillColor(NSColor(srgbRed: 0.13, green: 0.13, blue: 0.16, alpha: 1.0).cgColor)
+        cg.fillPath()
+
+        // Subtle white separator line between wooden base and ink pad
+        cg.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+        cg.setLineWidth(1.0)
+        cg.move(to: CGPoint(x: 6.5, y: 6.9))
+        cg.addLine(to: CGPoint(x: 21.5, y: 6.9))
+        cg.strokePath()
+
+        // Tiny glossy highlight arc on the stamp knob
+        cg.setStrokeColor(NSColor.white.withAlphaComponent(0.55).cgColor)
+        cg.setLineWidth(1.2)
+        cg.addArc(center: CGPoint(x: 13.8, y: 20.8), radius: 2.7, startAngle: .pi * 0.62, endAngle: .pi * 0.96, clockwise: false)
+        cg.strokePath()
+
+        image.unlockFocus()
+        // HotSpot sits at the bottom-center of the rubber ink pad (AppKit cursor origin is top-left)
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height - 4.5))
+    }()
+
+    func syncToolCursorIfHovered() {
+        guard let window else { return }
+        let loc = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard bounds.contains(loc) else { return }
+        if !isPanning && !isSpacePressed && isStampPlacementTool {
+            Self.stampCursor.set()
+        } else if !isPanning && !isSpacePressed && viewModel.selectedTool == .select {
+            NSCursor.arrow.set()
+        }
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: bounds.insetBy(dx: -36, dy: -36), options: [.mouseMoved, .activeAlways], owner: self, userInfo: nil))
+        addTrackingArea(NSTrackingArea(
+            rect: bounds.insetBy(dx: -36, dy: -36),
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if !isPanning && !isSpacePressed && isStampPlacementTool {
+            addCursorRect(visibleRect, cursor: Self.stampCursor)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if !isPanning && !isSpacePressed && isStampPlacementTool {
+            Self.stampCursor.set()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if !isPanning && !isSpacePressed && isStampPlacementTool {
+            NSCursor.arrow.set()
+        }
     }
 
     private func hitTestRotationZone(at point: CGPoint, in layer: CanvasLayer) -> Bool {
@@ -985,6 +1080,10 @@ final class EditorCanvasNSView: NSView {
             } else {
                 NSCursor.arrow.set()
             }
+            return
+        }
+        if !isPanning && !isSpacePressed && isStampPlacementTool {
+            Self.stampCursor.set()
             return
         }
         let isShapeOrSelect = viewModel.selectedTool == .select ||
@@ -1757,29 +1856,67 @@ final class EditorCanvasNSView: NSView {
             }
             var newFrame = orig
             let minSide: CGFloat = 12
-            switch handle {
-            case .topLeft:
-                let clampedW = max(minSide, orig.width - dx)
-                let clampedH = max(minSide, orig.height - dy)
-                newFrame.origin.x = orig.maxX - clampedW
-                newFrame.origin.y = orig.maxY - clampedH
-                newFrame.size.width = clampedW
-                newFrame.size.height = clampedH
-            case .topRight:
-                let clampedW = max(minSide, orig.width + dx)
-                let clampedH = max(minSide, orig.height - dy)
-                newFrame.origin.y = orig.maxY - clampedH
-                newFrame.size.width = clampedW
-                newFrame.size.height = clampedH
-            case .bottomLeft:
-                let clampedW = max(minSide, orig.width - dx)
-                let clampedH = max(minSide, orig.height + dy)
-                newFrame.origin.x = orig.maxX - clampedW
-                newFrame.size.width = clampedW
-                newFrame.size.height = clampedH
-            case .bottomRight:
-                newFrame.size.width = max(minSide, orig.width + dx)
-                newFrame.size.height = max(minSide, orig.height + dy)
+            if let lockedAspect = lockedAspectRatio(for: id, fallbackFrame: orig) {
+                let rawW: CGFloat
+                let rawH: CGFloat
+                switch handle {
+                case .topLeft:
+                    rawW = orig.width - dx
+                    rawH = orig.height - dy
+                case .topRight:
+                    rawW = orig.width + dx
+                    rawH = orig.height - dy
+                case .bottomLeft:
+                    rawW = orig.width - dx
+                    rawH = orig.height + dy
+                case .bottomRight:
+                    rawW = orig.width + dx
+                    rawH = orig.height + dy
+                }
+                let scaleW = rawW / max(orig.width, 0.001)
+                let scaleH = rawH / max(orig.height, 0.001)
+                let chosenScale = abs(scaleW - 1.0) >= abs(scaleH - 1.0) ? scaleW : scaleH
+                let refW = max(orig.width, orig.height * lockedAspect)
+                let refH = refW / lockedAspect
+                let minScale = max(minSide / max(refW, 0.001), minSide / max(refH, 0.001))
+                let finalScale = max(minScale, chosenScale)
+                let clampedW = refW * finalScale
+                let clampedH = refH * finalScale
+                switch handle {
+                case .topLeft:
+                    newFrame = CGRect(x: orig.maxX - clampedW, y: orig.maxY - clampedH, width: clampedW, height: clampedH)
+                case .topRight:
+                    newFrame = CGRect(x: orig.minX, y: orig.maxY - clampedH, width: clampedW, height: clampedH)
+                case .bottomLeft:
+                    newFrame = CGRect(x: orig.maxX - clampedW, y: orig.minY, width: clampedW, height: clampedH)
+                case .bottomRight:
+                    newFrame = CGRect(x: orig.minX, y: orig.minY, width: clampedW, height: clampedH)
+                }
+            } else {
+                switch handle {
+                case .topLeft:
+                    let clampedW = max(minSide, orig.width - dx)
+                    let clampedH = max(minSide, orig.height - dy)
+                    newFrame.origin.x = orig.maxX - clampedW
+                    newFrame.origin.y = orig.maxY - clampedH
+                    newFrame.size.width = clampedW
+                    newFrame.size.height = clampedH
+                case .topRight:
+                    let clampedW = max(minSide, orig.width + dx)
+                    let clampedH = max(minSide, orig.height - dy)
+                    newFrame.origin.y = orig.maxY - clampedH
+                    newFrame.size.width = clampedW
+                    newFrame.size.height = clampedH
+                case .bottomLeft:
+                    let clampedW = max(minSide, orig.width - dx)
+                    let clampedH = max(minSide, orig.height + dy)
+                    newFrame.origin.x = orig.maxX - clampedW
+                    newFrame.size.width = clampedW
+                    newFrame.size.height = clampedH
+                case .bottomRight:
+                    newFrame.size.width = max(minSide, orig.width + dx)
+                    newFrame.size.height = max(minSide, orig.height + dy)
+                }
             }
             let origLine = initialLinePoints[id]
             viewModel.updateLayer(id: id) { layer in
@@ -1942,26 +2079,20 @@ final class EditorCanvasNSView: NSView {
             if tool == .line || tool == .arrow {
                 guard hypot(end.x - start.x, end.y - start.y) > 8 else { return }
                 let shapeKind: ShapeKind = tool == .line ? .line : .arrow
-                var props = ShapeProperties.default(kind: shapeKind)
-                props.strokeColor = viewModel.activeShapeColor
-                props.strokeWidth = viewModel.activeShapeWidth
+                let props = viewModel.defaultShapeProperties(for: shapeKind)
                 let bounds = rect.insetBy(dx: -12, dy: -12)
                 let layer = CanvasLayer(frame: bounds, startPoint: start, endPoint: end, content: .shape(props))
                 viewModel.addLayer(layer)
             } else if tool == .polyline {
                 guard hypot(end.x - start.x, end.y - start.y) > 8 else { return }
-                var props = ShapeProperties.default(kind: .polyline)
-                props.strokeColor = viewModel.activeShapeColor
-                props.strokeWidth = viewModel.activeShapeWidth
+                let props = viewModel.defaultShapeProperties(for: .polyline)
                 let pts = [start, end]
                 let frame = boundingRect(for: pts).insetBy(dx: -12, dy: -12)
                 let layer = CanvasLayer(frame: frame, controlPoints: pts, content: .shape(props))
                 viewModel.addLayer(layer)
             } else if tool == .curvedArrow {
                 guard hypot(end.x - start.x, end.y - start.y) > 8 else { return }
-                var props = ShapeProperties.default(kind: .curvedArrow)
-                props.strokeColor = viewModel.activeShapeColor
-                props.strokeWidth = viewModel.activeShapeWidth
+                let props = viewModel.defaultShapeProperties(for: .curvedArrow)
                 let pts = [start, end]
                 let frame = boundingRect(for: pts).insetBy(dx: -16, dy: -16)
                 let layer = CanvasLayer(frame: frame, controlPoints: pts, content: .shape(props))
@@ -1969,9 +2100,7 @@ final class EditorCanvasNSView: NSView {
             } else if tool == .rectangle || tool == .ellipse {
                 guard rect.width > 8 && rect.height > 8 else { return }
                 let shapeKind: ShapeKind = tool == .rectangle ? .rectangle : .ellipse
-                var props = ShapeProperties.default(kind: shapeKind)
-                props.strokeColor = viewModel.activeShapeColor
-                props.strokeWidth = viewModel.activeShapeWidth
+                let props = viewModel.defaultShapeProperties(for: shapeKind)
                 let layer = CanvasLayer(frame: rect, content: .shape(props))
                 viewModel.addLayer(layer)
             } else if tool == .mosaic {
@@ -2048,13 +2177,49 @@ final class EditorCanvasNSView: NSView {
         needsDisplay = true
     }
 
+    private func defaultCustomIconSize(for iconID: UUID, maxSide: CGFloat = 64) -> CGSize {
+        guard let img = viewModel.iconStore.image(for: iconID),
+              img.size.width > 0, img.size.height > 0 else {
+            return CGSize(width: maxSide, height: maxSide)
+        }
+        let aspect = img.size.width / img.size.height
+        if aspect >= 1 {
+            return CGSize(width: maxSide, height: maxSide / aspect)
+        } else {
+            return CGSize(width: maxSide * aspect, height: maxSide)
+        }
+    }
+
+    private func lockedAspectRatio(for layerID: UUID, fallbackFrame: CGRect) -> CGFloat? {
+        guard let layer = viewModel.document.layers.first(where: { $0.id == layerID }) else {
+            return nil
+        }
+        switch layer.content {
+        case .stamp:
+            return 1.0
+        case .customIcon(let props):
+            if let img = viewModel.iconStore.image(for: props.iconID),
+               img.size.width > 0, img.size.height > 0 {
+                return img.size.width / img.size.height
+            }
+            return fallbackFrame.width / max(fallbackFrame.height, 0.001)
+        default:
+            return nil
+        }
+    }
+
     private func placeCustomIcon(at point: CGPoint) {
         guard let iconID = viewModel.activeCustomIconID ?? viewModel.iconStore.items.first?.id else {
             viewModel.showStatus("먼저 사용자 아이콘(SVG/PNG)을 등록해 주세요.")
             return
         }
-        let size: CGFloat = 64
-        let frame = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
+        let iconSize = defaultCustomIconSize(for: iconID, maxSide: 64)
+        let frame = CGRect(
+            x: point.x - iconSize.width / 2,
+            y: point.y - iconSize.height / 2,
+            width: iconSize.width,
+            height: iconSize.height
+        )
         let props = CustomIconProperties(
             iconID: iconID,
             tintEnabled: false,
@@ -2064,6 +2229,8 @@ final class EditorCanvasNSView: NSView {
         let layer = CanvasLayer(frame: frame, content: .customIcon(props))
         viewModel.addLayer(layer)
         viewModel.selectedTool = .select
+        window?.invalidateCursorRects(for: self)
+        NSCursor.arrow.set()
         needsDisplay = true
     }
 
@@ -2160,9 +2327,7 @@ final class EditorCanvasNSView: NSView {
             draftPolylinePoints.append(hover)
         }
         if draftPolylinePoints.count >= 2 {
-            var props = ShapeProperties.default(kind: .polyline)
-            props.strokeColor = viewModel.activeShapeColor
-            props.strokeWidth = viewModel.activeShapeWidth
+            let props = viewModel.defaultShapeProperties(for: .polyline)
             let frame = boundingRect(for: draftPolylinePoints).insetBy(dx: -12, dy: -12)
             let layer = CanvasLayer(frame: frame, controlPoints: draftPolylinePoints, content: .shape(props))
             viewModel.addLayer(layer)
@@ -2180,9 +2345,7 @@ final class EditorCanvasNSView: NSView {
             needsDisplay = true
             return
         }
-        var props = ShapeProperties.default(kind: .curvedArrow)
-        props.strokeColor = viewModel.activeShapeColor
-        props.strokeWidth = viewModel.activeShapeWidth
+        let props = viewModel.defaultShapeProperties(for: .curvedArrow)
         let frame = boundingRect(for: draftCurvedPoints).insetBy(dx: -16, dy: -16)
         let layer = CanvasLayer(frame: frame, controlPoints: draftCurvedPoints, content: .shape(props))
         viewModel.addLayer(layer)
@@ -2458,6 +2621,8 @@ final class EditorCanvasNSView: NSView {
                 NSCursor.pop()
                 pushedOpenHandCursor = false
             }
+            window?.invalidateCursorRects(for: self)
+            syncToolCursorIfHovered()
             return
         }
         super.keyUp(with: event)

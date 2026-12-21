@@ -57,6 +57,52 @@ final class EditorViewModel: ObservableObject {
     @Published var activeCustomIconID: UUID?
     @Published var activeShapeColor: CodableColor = .red
     @Published var activeShapeWidth: Double = 4
+    @Published var activeShapeFillEnabled: Bool = false
+    @Published var activeShapeFillColor: CodableColor = .red
+    @Published var activeShapeFillOpacity: Double = 0.2
+    @Published var activeShapeCornerRadius: Double = 8
+    @Published var activeShapeIsDashed: Bool = false
+    @Published var activeShapeShadow: ShadowStyle = .none
+    @Published var activeShapeArrowStartStyles: [ShapeKind: ArrowStartStyle] = [:]
+    @Published var activeShapeArrowEndStyles: [ShapeKind: ArrowEndStyle] = [:]
+
+    func defaultShapeProperties(for kind: ShapeKind) -> ShapeProperties {
+        var props = ShapeProperties.default(kind: kind)
+        props.strokeColor = activeShapeColor
+        props.strokeWidth = activeShapeWidth
+        props.isDashed = activeShapeIsDashed
+        props.shadow = activeShapeShadow
+        props.fillEnabled = activeShapeFillEnabled
+        props.fillColor = activeShapeFillColor
+        props.fillOpacity = activeShapeFillOpacity
+        props.cornerRadius = activeShapeCornerRadius
+        if let startStyle = activeShapeArrowStartStyles[kind] {
+            props.arrowStartStyle = startStyle
+        }
+        if let endStyle = activeShapeArrowEndStyles[kind] {
+            props.arrowEndStyle = endStyle
+        }
+        return props
+    }
+
+    func recordShapeDefaults(from props: ShapeProperties) {
+        activeShapeColor = props.strokeColor
+        activeShapeWidth = props.strokeWidth
+        activeShapeIsDashed = props.isDashed
+        activeShapeShadow = props.shadow
+        if props.kind == .rectangle || props.kind == .ellipse {
+            activeShapeFillEnabled = props.fillEnabled
+            activeShapeFillColor = props.fillColor
+            activeShapeFillOpacity = props.fillOpacity
+        }
+        if props.kind == .rectangle {
+            activeShapeCornerRadius = props.cornerRadius
+        }
+        if props.kind == .line || props.kind == .polyline || props.kind == .arrow || props.kind == .curvedArrow {
+            activeShapeArrowStartStyles[props.kind] = props.arrowStartStyle
+            activeShapeArrowEndStyles[props.kind] = props.arrowEndStyle
+        }
+    }
     @Published var activeMosaicMode: MosaicMode = .pixelate
     @Published var activeMosaicIntensity: Double = 5
 
@@ -123,6 +169,7 @@ final class EditorViewModel: ObservableObject {
     let settings = AppSettings.shared
     let iconStore = CustomIconStore.shared
     var onRequestShowEditor: (() -> Void)?
+    var onRequestShowOpenProject: (() -> Void)?
     var onProjectURLChanged: ((URL?) -> Void)?
 
     var canUndo: Bool { !undoStack.isEmpty }
@@ -1324,6 +1371,11 @@ final class EditorViewModel: ObservableObject {
                 to: url
             )
             currentProjectURL = url
+            RecentProjectsStore.shared.record(
+                url: url,
+                document: document,
+                watermark: settings.model.watermark
+            )
             showStatus("프로젝트 저장됨: \(url.lastPathComponent)")
             return true
         } catch {
@@ -1338,11 +1390,21 @@ final class EditorViewModel: ObservableObject {
     }
 
     func openProject() {
-        guard let url = ProjectService.presentOpenPanel() else { return }
-        openProject(from: url)
+        if let onRequestShowOpenProject {
+            onRequestShowOpenProject()
+        } else {
+            _ = openProjectFromPanel()
+        }
     }
 
-    func openProject(from url: URL) {
+    @discardableResult
+    func openProjectFromPanel() -> Bool {
+        guard let url = ProjectService.presentOpenPanel() else { return false }
+        return openProject(from: url)
+    }
+
+    @discardableResult
+    func openProject(from url: URL) -> Bool {
         do {
             let loaded = try ProjectService.loadProject(from: url)
             document = loaded.document
@@ -1359,9 +1421,15 @@ final class EditorViewModel: ObservableObject {
             copiedLayers.removeAll()
             copiedLayersPasteboardChangeCount = nil
             centerCanvasTrigger += 1
+            RecentProjectsStore.shared.record(
+                url: url,
+                document: document,
+                watermark: settings.model.watermark
+            )
             onRequestShowEditor?()
             NSApp.activate(ignoringOtherApps: true)
             showStatus("프로젝트를 불러왔습니다: \(url.lastPathComponent)")
+            return true
         } catch {
             let alert = NSAlert()
             alert.alertStyle = .warning
@@ -1369,6 +1437,7 @@ final class EditorViewModel: ObservableObject {
             alert.informativeText = error.localizedDescription
             alert.addButton(withTitle: "확인")
             alert.runModal()
+            return false
         }
     }
 

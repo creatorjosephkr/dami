@@ -4,6 +4,7 @@ import SwiftUI
 struct MainEditorView: View {
     @ObservedObject var viewModel: EditorViewModel
     @ObservedObject var settings = AppSettings.shared
+    @ObservedObject var recentProjects = RecentProjectsStore.shared
     @State private var showStampSidebar = true
     @State private var canvasViewportSize: CGSize = .zero
     @State private var hoveredTool: ToolKind?
@@ -351,6 +352,44 @@ struct MainEditorView: View {
                     viewModel.saveProjectAs()
                 }
                 .disabled(!viewModel.hasContent)
+
+                Divider()
+
+                Section("최근 프로젝트") {
+                    if recentProjects.items.isEmpty {
+                        Text("최근 프로젝트 없음")
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(recentProjects.items.prefix(RecentProjectsStore.maxCount)) { entry in
+                            Button {
+                                let resolved = recentProjects.resolveURL(for: entry)
+                                guard FileManager.default.fileExists(atPath: resolved.path) else {
+                                    let alert = NSAlert()
+                                    alert.alertStyle = .warning
+                                    alert.messageText = "프로젝트 파일을 찾을 수 없습니다."
+                                    alert.informativeText = "\(entry.path)\n\n최근 목록에서 제거하시겠습니까?"
+                                    alert.addButton(withTitle: "목록에서 제거")
+                                    alert.addButton(withTitle: "닫기")
+                                    if alert.runModal() == .alertFirstButtonReturn {
+                                        recentProjects.remove(id: entry.id)
+                                    }
+                                    return
+                                }
+                                viewModel.openProject(from: resolved)
+                            } label: {
+                                if let thumb = recentProjects.menuThumbnail(for: entry) {
+                                    Label {
+                                        Text(entry.name)
+                                    } icon: {
+                                        Image(nsImage: thumb)
+                                    }
+                                } else {
+                                    Label(entry.name, systemImage: "doc")
+                                }
+                            }
+                        }
+                    }
+                }
 
                 Divider()
 

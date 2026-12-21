@@ -79,6 +79,10 @@ enum ProjectServiceError: LocalizedError {
 
 enum ProjectService {
     static let fileExtension = "dami"
+    /// Non-ASCII binary magic header + zlib payload so macOS QuickLook never
+    /// sniffs `.dami` as UTF-8 text and always renders `ProjectIcon.icns` in Icon view.
+    private static let binaryZlibHeader = Data([0x89, 0xD4, 0xA1, 0xB2, 0x00, 0x01, 0x0D, 0x0A])
+    private static let legacyBinaryHeader = Data([0x44, 0x41, 0x4D, 0x49, 0x00, 0x01, 0xFF, 0xFE])
 
     private static func serializeImage(_ image: NSImage) throws -> SerializedImage {
         guard let pngData = CanvasRenderer.encodeImage(image, format: .png) else {
@@ -169,7 +173,12 @@ enum ProjectService {
         )
 
         let encoder = JSONEncoder()
-        let data = try encoder.encode(payload)
+        let jsonData = try encoder.encode(payload)
+        let compressed = try (jsonData as NSData).compressed(using: .zlib) as Data
+        var data = Data()
+        data.reserveCapacity(binaryZlibHeader.count + compressed.count)
+        data.append(binaryZlibHeader)
+        data.append(compressed)
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         try data.write(to: url, options: .atomic)
@@ -180,7 +189,16 @@ enum ProjectService {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
 
-        let data = try Data(contentsOf: url)
+        let rawData = try Data(contentsOf: url)
+        let data: Data
+        if rawData.starts(with: binaryZlibHeader) {
+            let compressed = rawData.dropFirst(binaryZlibHeader.count)
+            data = try (compressed as NSData).decompressed(using: .zlib) as Data
+        } else if rawData.starts(with: legacyBinaryHeader) {
+            data = rawData.dropFirst(legacyBinaryHeader.count)
+        } else {
+            data = rawData
+        }
         let decoder = JSONDecoder()
         let payload = try decoder.decode(ProjectFilePayload.self, from: data)
 

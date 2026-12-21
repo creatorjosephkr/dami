@@ -82,6 +82,7 @@ final class AppSettings: ObservableObject {
     private init() {
         let migrationKey = "ShotCraft.Migration.RegionBorderCornerRadius31"
         let floatingBarMigrationKey = "ShotCraft.Migration.FloatingBarDefaultsAB6EE8"
+        let regionBorderDefaultMigrationKey = "ShotCraft.Migration.RegionBorderDisabled909090"
         if let data = defaults.data(forKey: key),
            var decoded = try? JSONDecoder().decode(DataModel.self, from: data) {
             var didMigrate = false
@@ -100,6 +101,11 @@ final class AppSettings: ObservableObject {
                 defaults.set(true, forKey: floatingBarMigrationKey)
                 didMigrate = true
             }
+            if !defaults.bool(forKey: regionBorderDefaultMigrationKey) {
+                decoded.defaultRegionBorder = .regionDefault
+                defaults.set(true, forKey: regionBorderDefaultMigrationKey)
+                didMigrate = true
+            }
             self.model = decoded
             if didMigrate {
                 save()
@@ -107,6 +113,7 @@ final class AppSettings: ObservableObject {
         } else {
             defaults.set(true, forKey: migrationKey)
             defaults.set(true, forKey: floatingBarMigrationKey)
+            defaults.set(true, forKey: regionBorderDefaultMigrationKey)
             self.model = DataModel()
         }
     }

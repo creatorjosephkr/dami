@@ -87,7 +87,7 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
     <key>CFBundleShortVersionString</key>
     <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -101,8 +101,12 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
         <dict>
             <key>CFBundleTypeName</key>
             <string>Dami Project</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>dami</string>
+            </array>
             <key>CFBundleTypeIconFile</key>
-            <string>ProjectIcon</string>
+            <string>ProjectIcon.icns</string>
             <key>CFBundleTypeRole</key>
             <string>Editor</string>
             <key>LSHandlerRank</key>
@@ -121,10 +125,9 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
             <key>UTTypeDescription</key>
             <string>담이 프로젝트 파일</string>
             <key>UTTypeIconFile</key>
-            <string>ProjectIcon</string>
+            <string>ProjectIcon.icns</string>
             <key>UTTypeConformsTo</key>
             <array>
-                <string>public.json</string>
                 <string>public.data</string>
             </array>
             <key>UTTypeTagSpecification</key>
@@ -154,5 +157,18 @@ else
         "${APP_BUNDLE}"
     echo "Warning: '${CERT_NAME}' not found. Run ./scripts/setup_dev_cert.sh once for persistent TCC permissions."
 fi
+
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [ -x "${LSREG}" ]; then
+    "${LSREG}" -f "$(pwd)/${APP_BUNDLE}" >/dev/null 2>&1 || true
+    "${LSREG}" -gc >/dev/null 2>&1 || true
+fi
+
+USER_CACHE_DIR="$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null || true)"
+if [ -n "${USER_CACHE_DIR}" ] && [ -d "${USER_CACHE_DIR}com.apple.iconservices" ]; then
+    rm -rf "${USER_CACHE_DIR}com.apple.iconservices/"* 2>/dev/null || true
+    killall iconservicesagent >/dev/null 2>&1 || true
+fi
+qlmanage -r cache >/dev/null 2>&1 || true
 
 echo "Bundled: ${APP_BUNDLE}"

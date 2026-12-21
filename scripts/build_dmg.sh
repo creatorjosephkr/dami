@@ -96,7 +96,7 @@ LOCEOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -110,8 +110,12 @@ LOCEOF
         <dict>
             <key>CFBundleTypeName</key>
             <string>Dami Project</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>dami</string>
+            </array>
             <key>CFBundleTypeIconFile</key>
-            <string>ProjectIcon</string>
+            <string>ProjectIcon.icns</string>
             <key>CFBundleTypeRole</key>
             <string>Editor</string>
             <key>LSHandlerRank</key>
@@ -130,10 +134,9 @@ LOCEOF
             <key>UTTypeDescription</key>
             <string>담이 프로젝트 파일</string>
             <key>UTTypeIconFile</key>
-            <string>ProjectIcon</string>
+            <string>ProjectIcon.icns</string>
             <key>UTTypeConformsTo</key>
             <array>
-                <string>public.json</string>
                 <string>public.data</string>
             </array>
             <key>UTTypeTagSpecification</key>
