@@ -1788,6 +1788,23 @@ final class EditorViewModel: ObservableObject {
         ExportService.saveWithPanel(document: document, settings: settings, preferredFormat: format)
     }
 
+    @discardableResult
+    func saveSelectedLayersAsPNG() -> Bool {
+        guard !selectedLayerIDs.isEmpty else {
+            showStatus("저장할 개체가 선택되지 않았습니다.")
+            return false
+        }
+        let saved = ExportService.saveSelectedLayersAsPNG(
+            layerIDs: selectedLayerIDs,
+            document: document,
+            settings: settings
+        )
+        if saved {
+            showStatus("선택한 개체를 PNG 이미지로 저장했습니다.")
+        }
+        return saved
+    }
+
     // MARK: - Project Save / Load (.dami)
 
     @discardableResult

@@ -91,6 +91,50 @@ enum ExportService {
     }
 
     @MainActor
+    @discardableResult
+    static func saveSelectedLayersAsPNG(
+        layerIDs: Set<UUID>,
+        document: CanvasDocument,
+        settings: AppSettings
+    ) -> Bool {
+        let selectedLayers = document.layers.filter { layerIDs.contains($0.id) }
+        guard !selectedLayers.isEmpty,
+              let rendered = CanvasRenderer.renderSelectedLayers(layerIDs, in: document, scale: 1.0),
+              let data = CanvasRenderer.encodeImage(rendered, format: .png) else {
+            return false
+        }
+
+        let baseName = (settings.generateFilename(ext: "png") as NSString).deletingPathExtension
+        let rawLabel = selectedLayers.count == 1 ? selectedLayers[0].displayName : "선택개체"
+        let sanitizedLabel = rawLabel
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = sanitizedLabel.isEmpty ? "object" : sanitizedLabel
+
+        let panel = NSSavePanel()
+        panel.title = "선택한 개체 PNG로 저장"
+        panel.nameFieldStringValue = "\(baseName)_\(suffix).png"
+        panel.allowedContentTypes = [.png]
+
+        guard panel.runModal() == .OK, let targetURL = panel.url else { return false }
+
+        let finalURL = targetURL.deletingPathExtension().appendingPathExtension("png")
+        do {
+            try data.write(to: finalURL, options: .atomic)
+            return true
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "이미지 저장 실패"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "확인")
+            alert.runModal()
+            return false
+        }
+    }
+
+    @MainActor
     static func autoSaveIfEnabled(document: CanvasDocument, settings: AppSettings) {
         guard settings.model.autoSaveToFile else { return }
         let folderURL = URL(fileURLWithPath: settings.model.autoSaveFolder, isDirectory: true).standardizedFileURL

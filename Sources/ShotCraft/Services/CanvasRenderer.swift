@@ -109,6 +109,263 @@ enum CanvasRenderer {
         return output
     }
 
+    /// Renders only the specified layers (preserving z-order) tightly cropped to their visible alpha bounds.
+    static func renderSelectedLayers(
+        _ layerIDs: Set<UUID>,
+        in doc: CanvasDocument,
+        scale: CGFloat = 1.0
+    ) -> NSImage? {
+        let selectedLayers = doc.layers.filter { layerIDs.contains($0.id) }
+        guard !selectedLayers.isEmpty else { return nil }
+
+        let paddedBounds = selectedLayers.map { estimatedBounds(for: $0) }
+        let rawUnion = paddedBounds.dropFirst().reduce(paddedBounds[0]) { $0.union($1) }
+        let renderRect = CGRect(
+            x: floor(rawUnion.minX),
+            y: floor(rawUnion.minY),
+            width: max(1, ceil(rawUnion.maxX) - floor(rawUnion.minX)),
+            height: max(1, ceil(rawUnion.maxY) - floor(rawUnion.minY))
+        )
+        let renderSize = renderRect.size
+        let safeScale = max(0.1, scale)
+        let pixelW = max(1, Int(ceil(renderSize.width * safeScale)))
+        let pixelH = max(1, Int(ceil(renderSize.height * safeScale)))
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelW,
+            pixelsHigh: pixelH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        rep.size = renderSize
+
+        NSGraphicsContext.saveGraphicsState()
+        guard let nsContext = NSGraphicsContext(bitmapImageRep: rep) else {
+            NSGraphicsContext.restoreGraphicsState()
+            return nil
+        }
+        NSGraphicsContext.current = nsContext
+        let cg = nsContext.cgContext
+
+        cg.clear(CGRect(origin: .zero, size: renderSize))
+        cg.saveGState()
+        cg.translateBy(x: 0, y: renderSize.height)
+        cg.scaleBy(x: 1, y: -1)
+        cg.translateBy(x: -renderRect.minX, y: -renderRect.minY)
+
+        for layer in selectedLayers {
+            if case .mosaic = layer.content {
+                let snapshot = renderMosaicBackgroundSnapshot(for: layer.id, in: doc, scale: safeScale)
+                drawLayer(layer, cg: cg, canvasSize: doc.canvasSize, snapshotProvider: { snapshot })
+            } else {
+                drawLayer(layer, cg: cg, canvasSize: doc.canvasSize)
+            }
+        }
+
+        cg.restoreGState()
+        cg.flush()
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let fullCG = rep.cgImage else {
+            let output = NSImage(size: renderSize)
+            output.addRepresentation(rep)
+            return output
+        }
+
+        let cropRect: CGRect
+        if let trimmed = alphaBoundingRect(in: rep) {
+            cropRect = trimmed
+        } else {
+            let fallbackUnion = selectedLayers.dropFirst().reduce(selectedLayers[0].frame) { $0.union($1.frame) }
+            let fx = (fallbackUnion.minX - renderRect.minX) * safeScale
+            let fy = (fallbackUnion.minY - renderRect.minY) * safeScale
+            let fw = max(1, fallbackUnion.width * safeScale)
+            let fh = max(1, fallbackUnion.height * safeScale)
+            let candidate = CGRect(x: floor(fx), y: floor(fy), width: ceil(fw), height: ceil(fh))
+                .intersection(CGRect(x: 0, y: 0, width: fullCG.width, height: fullCG.height))
+            cropRect = candidate.isEmpty ? CGRect(x: 0, y: 0, width: fullCG.width, height: fullCG.height) : candidate
+        }
+
+        guard let croppedCG = fullCG.cropping(to: cropRect) else {
+            let output = NSImage(size: renderSize)
+            output.addRepresentation(rep)
+            return output
+        }
+        let croppedRep = NSBitmapImageRep(cgImage: croppedCG)
+        let outSize = CGSize(width: CGFloat(croppedCG.width) / safeScale, height: CGFloat(croppedCG.height) / safeScale)
+        croppedRep.size = outSize
+        let output = NSImage(size: outSize)
+        output.addRepresentation(croppedRep)
+        return output
+    }
+
+    private static func renderMosaicBackgroundSnapshot(
+        for targetLayerID: UUID,
+        in doc: CanvasDocument,
+        scale: CGFloat
+    ) -> CGImage? {
+        let size = doc.canvasSize
+        guard size.width > 0, size.height > 0 else { return nil }
+        let pixelW = max(1, Int(ceil(size.width * scale)))
+        let pixelH = max(1, Int(ceil(size.height * scale)))
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelW,
+            pixelsHigh: pixelH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        rep.size = size
+
+        NSGraphicsContext.saveGraphicsState()
+        guard let nsContext = NSGraphicsContext(bitmapImageRep: rep) else {
+            NSGraphicsContext.restoreGraphicsState()
+            return nil
+        }
+        NSGraphicsContext.current = nsContext
+        let cg = nsContext.cgContext
+
+        cg.clear(CGRect(origin: .zero, size: size))
+        if doc.canvasExpansion.isExpanded {
+            cg.setFillColor(doc.canvasExpansion.backgroundColor.cgColor)
+            cg.fill(CGRect(origin: .zero, size: size))
+        }
+
+        cg.saveGState()
+        cg.translateBy(x: 0, y: size.height)
+        cg.scaleBy(x: 1, y: -1)
+
+        if let baseImage = doc.baseImage {
+            drawStyledImage(
+                baseImage,
+                in: doc.baseContentRect,
+                border: doc.baseBorder,
+                shadow: doc.baseShadow,
+                cg: cg
+            )
+        }
+
+        for layer in doc.layers {
+            if layer.id == targetLayerID { break }
+            if case .mosaic = layer.content {
+                cg.flush()
+                let snapshot = cg.makeImage()
+                drawLayer(layer, cg: cg, canvasSize: size, snapshotProvider: { snapshot })
+            } else {
+                drawLayer(layer, cg: cg, canvasSize: size)
+            }
+        }
+
+        cg.restoreGState()
+        cg.flush()
+        let result = cg.makeImage()
+        NSGraphicsContext.restoreGraphicsState()
+        return result
+    }
+
+    private static func estimatedBounds(for layer: CanvasLayer) -> CGRect {
+        var rect = layer.frame
+        if let s = layer.startPoint {
+            rect = rect.union(CGRect(origin: s, size: .zero))
+        }
+        if let e = layer.endPoint {
+            rect = rect.union(CGRect(origin: e, size: .zero))
+        }
+        if let pts = layer.controlPoints, !pts.isEmpty {
+            for pt in pts {
+                rect = rect.union(CGRect(origin: pt, size: .zero))
+            }
+            if pts.count >= 2 {
+                for i in 0..<(pts.count - 1) {
+                    let (cp1, cp2) = segmentControlPoints(points: pts, handles: layer.handleOffsets, segmentIndex: i)
+                    rect = rect.union(CGRect(origin: cp1, size: .zero))
+                    rect = rect.union(CGRect(origin: cp2, size: .zero))
+                }
+            }
+        }
+
+        if layer.rotation != 0 {
+            let diag = hypot(rect.width, rect.height)
+            let dx = max(0, (diag - rect.width) / 2)
+            let dy = max(0, (diag - rect.height) / 2)
+            rect = rect.insetBy(dx: -dx, dy: -dy)
+        }
+
+        func shadowPad(_ style: ShadowStyle) -> CGFloat {
+            guard style.isEnabled else { return 0 }
+            let distPad: CGFloat = style.mode == .directional ? CGFloat(abs(style.distance)) : 0
+            return ceil(CGFloat(style.radius) * 3.0 + distPad) + 8
+        }
+
+        var extraPad: CGFloat = 16
+        switch layer.content {
+        case .image(_, let border, let shadow):
+            let borderPad = border.isEnabled ? CGFloat(border.width) : 0
+            extraPad += max(borderPad, shadowPad(shadow))
+        case .shape(let props):
+            let strokePad = max(CGFloat(props.strokeWidth) * 4.0, 24)
+            extraPad += strokePad + shadowPad(props.shadow)
+        case .text(let props):
+            let strokePad = props.strokeEnabled ? CGFloat(abs(props.strokeWidth)) * 2.5 : 8
+            extraPad += strokePad + shadowPad(props.shadow)
+        case .stamp(let props):
+            let minSide = min(layer.frame.width, layer.frame.height)
+            extraPad += max(8, minSide * 0.2) + shadowPad(props.shadow)
+        case .customIcon(let props):
+            extraPad += 8 + shadowPad(props.shadow)
+        case .mosaic:
+            extraPad += 8
+        }
+
+        return rect.insetBy(dx: -extraPad, dy: -extraPad)
+    }
+
+    private static func alphaBoundingRect(in rep: NSBitmapImageRep) -> CGRect? {
+        guard let data = rep.bitmapData else { return nil }
+        let width = rep.pixelsWide
+        let height = rep.pixelsHigh
+        let bytesPerRow = rep.bytesPerRow
+        let spp = rep.samplesPerPixel
+        guard width > 0, height > 0, spp >= 4 else { return nil }
+
+        let alphaOffset = rep.bitmapFormat.contains(.alphaFirst) ? 0 : 3
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+
+        for y in 0..<height {
+            let row = data.advanced(by: y * bytesPerRow)
+            for x in 0..<width {
+                if row[x * spp + alphaOffset] > 0 {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+
+        guard maxX >= minX, maxY >= minY else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+    }
+
     static func drawLayer(
         _ layer: CanvasLayer,
         cg: CGContext,

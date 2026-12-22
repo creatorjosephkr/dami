@@ -2988,6 +2988,8 @@ final class EditorCanvasNSView: NSView {
         menu.addItem(withTitle: "뒤로 보내기", action: #selector(sendBackward), keyEquivalent: "")
         menu.addItem(withTitle: "맨 뒤로 보내기", action: #selector(sendToBack), keyEquivalent: "")
         menu.addItem(.separator())
+        menu.addItem(withTitle: "선택한 개체 PNG로 저장...", action: #selector(saveSelectedAsPNG), keyEquivalent: "")
+        menu.addItem(.separator())
         menu.addItem(withTitle: "삭제", action: #selector(deleteItem), keyEquivalent: "")
         menu.items.forEach { $0.target = self }
         return menu
@@ -3334,6 +3336,7 @@ final class EditorCanvasNSView: NSView {
     @objc private func duplicateItem() { viewModel.duplicateSelectedLayers(); needsDisplay = true }
     @objc private func groupSelectedItems() { viewModel.groupSelectedLayers(); needsDisplay = true }
     @objc private func ungroupSelectedItems() { viewModel.ungroupSelectedLayers(); needsDisplay = true }
+    @objc private func saveSelectedAsPNG() { viewModel.saveSelectedLayersAsPNG() }
     @objc private func deleteItem() { viewModel.deleteSelectedLayers(); needsDisplay = true }
     @objc private func selectAllItems() { viewModel.selectAllLayers(); needsDisplay = true }
     @objc private func pasteAtContextMenuPoint() { viewModel.pasteAction(at: contextMenuDocPoint); needsDisplay = true }
