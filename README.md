@@ -2,7 +2,7 @@
 
 블로그에 앱 소개 글을 쓸 때 별도의 이미지 편집 프로그램 없이 **캡처 → 배경 제거·개체 인식 → 그림자/테두리 → 주석·화살표·스탬프·아이콘·모자이크 → 워터마크 → 클립보드/PNG 저장**까지 한 번에 끝내는 macOS 전용 스크린샷 · 이미지 편집 앱입니다.
 
-- **현재 버전**: `v1.0.0`
+- **현재 버전**: `v1.1.0`
 - **지원 환경**: macOS 14.0 (Sonoma) 이상 (Apple Silicon / Intel)
 - **저장소**: https://github.com/creatorjosephkr/dami
 
@@ -57,15 +57,12 @@
 
 ### 방법 1. 릴리즈 DMG 설치 파일로 설치 (권장)
 1. [GitHub Releases](https://github.com/creatorjosephkr/dami/releases/latest)에서 Mac 환경에 맞는 파일을 내려받습니다.
-   - Apple Silicon (M1/M2/M3/M4): **`Dami-1.0.0-macOS-ARM.dmg`**
-   - Intel Mac: **`Dami-1.0.0-macOS-intel.dmg`**
+   - Apple Silicon (M1/M2/M3/M4): **`Dami-1.1.0-macOS-ARM.dmg`**
+   - Intel Mac: **`Dami-1.1.0-macOS-intel.dmg`**
 2. DMG 파일을 열어 **`담이.app`**을 **응용 프로그램(Applications)** 폴더로 드래그합니다.
 3. 앱을 실행한 후 **시스템 설정 → 개인정보 보호 및 보안 → 화면 기록**에서 **담이(Dami)**를 허용합니다.
 
-> 자체 서명된 로컬 배포 앱이므로 최초 실행 시 Gatekeeper 경고가 표시되면 터미널에서 아래 명령을 실행하거나, `우클릭 → 열기`로 실행하세요.
-> ```bash
-> xattr -dr com.apple.quarantine /Applications/담이.app
-> ```
+> `v1.1.0`부터 Apple Developer ID 서명 및 공증(Notarization)이 적용되어 별도 보안 해제 없이 바로 실행됩니다.
 
 ### 방법 2. 소스 코드에서 직접 빌드
 ```bash

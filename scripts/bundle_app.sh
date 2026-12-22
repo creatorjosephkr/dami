@@ -85,9 +85,9 @@ cat > "${CONTENTS}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -146,7 +146,13 @@ EOF
 xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
 
 CERT_NAME="ShotCraft Local Dev"
-if security find-certificate -c "${CERT_NAME}" "${HOME}/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
+DEV_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1 || true)"
+if [ -n "${DEV_ID}" ]; then
+    codesign --force --deep --options runtime --timestamp --sign "${DEV_ID}" \
+        --identifier "com.shotcraft.app" \
+        "${APP_BUNDLE}"
+    echo "Signed with Developer ID (Hardened Runtime): ${DEV_ID}"
+elif security find-certificate -c "${CERT_NAME}" "${HOME}/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
     codesign --force --deep --sign "${CERT_NAME}" \
         --identifier "com.shotcraft.app" \
         "${APP_BUNDLE}"

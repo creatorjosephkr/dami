@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-1.1.0}"
 APP_NAME="ShotCraft"
 BUNDLE_NAME="담이"
 CERT_NAME="ShotCraft Local Dev"
+NOTARY_PROFILE="${NOTARY_PROFILE:-dami-notary}"
 BG_IMAGE="assets/dmg_background.png"
 BUILD_DIR="build"
+
+DEV_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1 || true)"
 
 build_app_for_arch() {
     local ARCH="$1"
@@ -96,7 +99,7 @@ LOCEOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -154,7 +157,10 @@ EOF
 
     xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
 
-    if security find-certificate -c "${CERT_NAME}" "${HOME}/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
+    if [ -n "${DEV_ID}" ]; then
+        echo "==> Signing ${APP_BUNDLE} with ${DEV_ID} (Hardened Runtime)..."
+        codesign --force --deep --options runtime --timestamp --sign "${DEV_ID}" --identifier "com.shotcraft.app" "${APP_BUNDLE}"
+    elif security find-certificate -c "${CERT_NAME}" "${HOME}/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
         codesign --force --deep --sign "${CERT_NAME}" --identifier "com.shotcraft.app" "${APP_BUNDLE}"
     else
         codesign --force --deep --sign - --identifier "com.shotcraft.app" "${APP_BUNDLE}"
@@ -230,6 +236,23 @@ EOF
 
     hdiutil convert "${RW_DMG}" -format UDZO -imagekey zlib-level=9 -o "${FINAL_DMG}" >/dev/null
     rm -rf "${STAGING}" "${RW_DMG}"
+
+    if [ -n "${DEV_ID}" ]; then
+        echo "==> Signing DMG ${FINAL_DMG}..."
+        codesign --force --timestamp --sign "${DEV_ID}" "${FINAL_DMG}"
+
+        if [ "${SKIP_NOTARIZE:-0}" != "1" ]; then
+            echo "==> Notarizing ${FINAL_DMG} with profile '${NOTARY_PROFILE}'..."
+            xcrun notarytool submit "${FINAL_DMG}" \
+                --keychain-profile "${NOTARY_PROFILE}" \
+                --wait
+            echo "==> Stapling notarization ticket to ${FINAL_DMG}..."
+            xcrun stapler staple "${FINAL_DMG}"
+            xcrun stapler validate "${FINAL_DMG}"
+            spctl -a -vv -t open --context context:primary-signature "${FINAL_DMG}" || true
+        fi
+    fi
+
     ls -lh "${FINAL_DMG}"
 }
 
