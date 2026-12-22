@@ -689,16 +689,23 @@ final class EditorViewModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
+                // Capture frozen snapshots & window list before showing overlay so floating/system panels stay visible
+                let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
+                let frozenMap = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.display.displayID, $0.image) })
+                let displays = snapshots.map(\.display)
                 let windows = try await ScreenCaptureService.listWindows()
+
                 self.overlayCoordinator = CaptureOverlayCoordinator()
-                self.overlayCoordinator?.beginWindowCapture(windows: windows) { [weak self] selected in
+                self.overlayCoordinator?.beginWindowCapture(windows: windows, frozenImages: frozenMap) { [weak self] selected in
                     guard let self else { return }
                     self.overlayCoordinator = nil
                     guard let selected else { return }
                     Task { [weak self] in
                         guard let self else { return }
                         do {
-                            if let pid = selected.scWindow.owningApplication?.processID,
+                            // Only activate regular app windows; activating floating/system panels (e.g. Character Viewer) can dismiss them.
+                            if selected.scWindow.windowLayer == 0,
+                               let pid = selected.scWindow.owningApplication?.processID,
                                let targetApp = NSRunningApplication(processIdentifier: pid) {
                                 targetApp.activate()
                                 try? await Task.sleep(nanoseconds: 220_000_000)
@@ -706,7 +713,14 @@ final class EditorViewModel: ObservableObject {
                             let img = try await ScreenCaptureService.captureWindow(selected)
                             self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
                         } catch {
-                            self.showStatus(error.localizedDescription)
+                            // Fallback to cropping from the frozen snapshot if a transient system window closed before capture.
+                            if let display = displays.first(where: { $0.frame.intersects(selected.frame) }) ?? displays.first,
+                               let frozen = frozenMap[display.displayID],
+                               let cropped = try? ScreenCaptureService.cropRegion(selected.frame, from: frozen, on: display) {
+                                self.applyCapturedImage(cropped, isWindow: true, isRegion: false, append: append)
+                            } else {
+                                self.showStatus(error.localizedDescription)
+                            }
                         }
                     }
                 }

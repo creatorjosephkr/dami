@@ -52,30 +52,72 @@ enum ScreenCaptureService {
     static func listWindows(excludingBundleID: String? = nil) async throws -> [CapturedWindowInfo] {
         let content = try await shareableContent()
         let currentPID = ProcessInfo.processInfo.processIdentifier
-        let floatingLayer = Int(CGWindowLevelForKey(.floatingWindow))
+        let maxCapturableLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
 
-        return content.windows.compactMap { window in
+        // Build front-to-back z-order & alpha metadata from WindowServer
+        let cgList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var windowMeta: [CGWindowID: (zIndex: Int, alpha: Double)] = [:]
+        windowMeta.reserveCapacity(cgList.count)
+        for (index, info) in cgList.enumerated() {
+            if let num = info[kCGWindowNumber as String] as? UInt32 {
+                let alpha = info[kCGWindowAlpha as String] as? Double ?? 1.0
+                windowMeta[num] = (zIndex: index, alpha: alpha)
+            }
+        }
+
+        let filtered: [(zIndex: Int, info: CapturedWindowInfo)] = content.windows.compactMap { window in
             guard window.frame.width > 60, window.frame.height > 40 else { return nil }
             guard window.isOnScreen else { return nil }
+
             let isOwnFloatingWindow = window.owningApplication?.processID == currentPID
-                && window.windowLayer == floatingLayer
-            guard window.windowLayer == 0 || isOwnFloatingWindow else { return nil }
+                && window.windowLayer == Int(CGWindowLevelForKey(.floatingWindow))
+            guard isOwnFloatingWindow || (window.windowLayer >= 0 && window.windowLayer <= maxCapturableLayer) else {
+                return nil
+            }
             if let bid = excludingBundleID, window.owningApplication?.bundleIdentifier == bid {
                 return nil
             }
-            let appName = window.owningApplication?.applicationName ?? ""
-            let title = window.title ?? ""
-            if appName == "Window Server" || appName == "Dock" || appName == "Control Center" {
+            if let meta = windowMeta[window.windowID], meta.alpha <= 0.05 {
                 return nil
             }
-            return CapturedWindowInfo(
-                id: window.windowID,
-                scWindow: window,
-                title: title.isEmpty ? appName : title,
-                appName: appName,
-                frame: window.frame
+
+            let appName = window.owningApplication?.applicationName ?? ""
+            let bundleID = window.owningApplication?.bundleIdentifier ?? ""
+            let title = window.title ?? ""
+
+            if appName == "Window Server" || appName == "WindowManager" {
+                return nil
+            }
+            if bundleID == "com.apple.dock" && (title == "Dock" || title.isEmpty) {
+                return nil
+            }
+            if bundleID == "com.apple.controlcenter" && window.frame.height <= 44 {
+                return nil
+            }
+            if appName.isEmpty && title.isEmpty {
+                return nil
+            }
+            if title == "Wallpaper" || title == "underbelly" || title.hasSuffix("Backstop") {
+                return nil
+            }
+
+            let zIndex = windowMeta[window.windowID]?.zIndex ?? Int.max
+            let displayTitle = title.isEmpty ? appName : title
+            return (
+                zIndex: zIndex,
+                info: CapturedWindowInfo(
+                    id: window.windowID,
+                    scWindow: window,
+                    title: displayTitle,
+                    appName: appName,
+                    frame: window.frame
+                )
             )
         }
+
+        return filtered
+            .sorted { $0.zIndex < $1.zIndex }
+            .map(\.info)
     }
 
     static func captureDisplay(_ display: SCDisplay, excludingCurrentApp: Bool = false) async throws -> NSImage {

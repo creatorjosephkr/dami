@@ -148,26 +148,39 @@ final class CaptureOverlayCoordinator {
         installEscapeMonitors()
     }
 
-    func beginWindowCapture(windows list: [CapturedWindowInfo], delaySeconds: Int = 0, completion: @escaping (CapturedWindowInfo?) -> Void) {
+    func beginWindowCapture(
+        windows list: [CapturedWindowInfo],
+        delaySeconds: Int = 0,
+        frozenImages: [CGDirectDisplayID: NSImage] = [:],
+        completion: @escaping (CapturedWindowInfo?) -> Void
+    ) {
         self.windowCompletion = completion
         dismissAll()
 
         for screen in NSScreen.screens {
-            let overlay = WindowPickerOverlayWindow(screen: screen, windows: list, delaySeconds: delaySeconds) { [weak self] info in
+            let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
+                .map { CGDirectDisplayID($0.uint32Value) }
+            let frozen = displayID.flatMap { frozenImages[$0] }
+            let overlay = WindowPickerOverlayWindow(
+                screen: screen,
+                windows: list,
+                delaySeconds: delaySeconds,
+                frozenImage: frozen
+            ) { [weak self] info in
                 guard let self else { return }
                 let cb = self.windowCompletion
                 self.windowCompletion = nil
                 self.dismissAll()
                 cb?(info)
             }
-            overlay.makeKeyAndOrderFront(nil)
+            // Do not activate the app so transient/floating system panels (e.g. Character Viewer, Spotlight, Control Center) stay visible.
+            overlay.orderFrontRegardless()
             windows.append(overlay)
         }
         if !hasPushedCursor {
             Self.cameraCursor.push()
             hasPushedCursor = true
         }
-        NSApp.activate(ignoringOtherApps: true)
         installEscapeMonitors()
     }
 
@@ -409,13 +422,20 @@ private final class RegionSelectionView: NSView {
 }
 
 private final class WindowPickerOverlayWindow: OverlayBaseWindow {
-    init(screen: NSScreen, windows: [CapturedWindowInfo], delaySeconds: Int = 0, onFinish: @escaping (CapturedWindowInfo?) -> Void) {
+    init(
+        screen: NSScreen,
+        windows: [CapturedWindowInfo],
+        delaySeconds: Int = 0,
+        frozenImage: NSImage? = nil,
+        onFinish: @escaping (CapturedWindowInfo?) -> Void
+    ) {
         super.init(screen: screen)
         let view = WindowPickerView(
             frame: NSRect(origin: .zero, size: screen.frame.size),
             screen: screen,
             windows: windows,
             delaySeconds: delaySeconds,
+            frozenImage: frozenImage,
             onFinish: onFinish
         )
         self.contentView = view
@@ -426,13 +446,22 @@ private final class WindowPickerView: NSView {
     private let screenRef: NSScreen
     private let windows: [CapturedWindowInfo]
     private let delaySeconds: Int
+    private let frozenImage: NSImage?
     private let onFinish: (CapturedWindowInfo?) -> Void
     private var hoveredWindow: CapturedWindowInfo?
 
-    init(frame: NSRect, screen: NSScreen, windows: [CapturedWindowInfo], delaySeconds: Int = 0, onFinish: @escaping (CapturedWindowInfo?) -> Void) {
+    init(
+        frame: NSRect,
+        screen: NSScreen,
+        windows: [CapturedWindowInfo],
+        delaySeconds: Int = 0,
+        frozenImage: NSImage? = nil,
+        onFinish: @escaping (CapturedWindowInfo?) -> Void
+    ) {
         self.screenRef = screen
         self.windows = windows
         self.delaySeconds = delaySeconds
+        self.frozenImage = frozenImage
         self.onFinish = onFinish
         super.init(frame: frame)
     }
@@ -483,13 +512,22 @@ private final class WindowPickerView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if let frozenImage {
+            frozenImage.draw(in: bounds, from: .zero, operation: .copy, fraction: 1.0)
+        }
         NSColor.black.withAlphaComponent(0.18).setFill()
         bounds.fill()
 
         if let hovered = hoveredWindow {
             let localRect = convertToLocalRect(hovered.frame)
-            NSColor.systemBlue.withAlphaComponent(0.18).setFill()
             let path = NSBezierPath(roundedRect: localRect, xRadius: 10, yRadius: 10)
+            if let frozenImage {
+                NSGraphicsContext.saveGraphicsState()
+                path.addClip()
+                frozenImage.draw(in: bounds, from: .zero, operation: .copy, fraction: 1.0)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            NSColor.systemBlue.withAlphaComponent(0.18).setFill()
             path.fill()
             NSColor.systemBlue.setStroke()
             path.lineWidth = 3
