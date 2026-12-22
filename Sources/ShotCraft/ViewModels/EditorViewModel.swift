@@ -715,23 +715,49 @@ final class EditorViewModel: ObservableObject {
                     guard let selected else { return }
                     Task { [weak self] in
                         guard let self else { return }
+                        let fallbackFromSnapshot: () -> Bool = {
+                            guard let display = ScreenCaptureService.bestMatchingDisplay(for: selected.frame, in: displays),
+                                  let frozen = frozenMap[display.displayID],
+                                  let cropped = try? ScreenCaptureService.cropRegion(selected.frame, from: frozen, on: display) else {
+                                return false
+                            }
+                            self.applyCapturedImage(cropped, isWindow: true, isRegion: false, append: append)
+                            return true
+                        }
+
+                        // Floating/system windows (windowLayer != 0, e.g. Gatekeeper alerts, Character Viewer, Control Center)
+                        // often use translucent vibrancy/glass materials that darken when captured in isolation.
+                        // Capture them over a temporary solid backdrop and apply the isolated window silhouette as a mask.
+                        if selected.windowLayer != 0 {
+                            if let img = try? await ScreenCaptureService.captureWindowWithBackdrop(selected, displays: displays) {
+                                self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
+                                return
+                            }
+                            if fallbackFromSnapshot() {
+                                return
+                            }
+                        }
+
+                        guard selected.scWindow != nil else {
+                            if !fallbackFromSnapshot() {
+                                self.showStatus(CaptureError.captureFailed("창 이미지를 가져올 수 없습니다.").localizedDescription)
+                            }
+                            return
+                        }
+
                         do {
                             // Only activate regular app windows; activating floating/system panels (e.g. Character Viewer) can dismiss them.
-                            if selected.scWindow.windowLayer == 0,
-                               let pid = selected.scWindow.owningApplication?.processID,
+                            if selected.windowLayer == 0,
+                               let pid = selected.ownerPID,
                                let targetApp = NSRunningApplication(processIdentifier: pid) {
                                 targetApp.activate()
                                 try? await Task.sleep(nanoseconds: 220_000_000)
                             }
-                            let img = try await ScreenCaptureService.captureWindow(selected)
+                            let img = try await ScreenCaptureService.captureWindow(selected, displays: displays)
                             self.applyCapturedImage(img, isWindow: true, isRegion: false, append: append)
                         } catch {
-                            // Fallback to cropping from the frozen snapshot if a transient system window closed before capture.
-                            if let display = displays.first(where: { $0.frame.intersects(selected.frame) }) ?? displays.first,
-                               let frozen = frozenMap[display.displayID],
-                               let cropped = try? ScreenCaptureService.cropRegion(selected.frame, from: frozen, on: display) {
-                                self.applyCapturedImage(cropped, isWindow: true, isRegion: false, append: append)
-                            } else {
+                            // Fallback to cropping from the frozen snapshot if window capture fails (e.g. transient or Intel SCK window failure).
+                            if !fallbackFromSnapshot() {
                                 self.showStatus(error.localizedDescription)
                             }
                         }

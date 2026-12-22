@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-1.1.0}"
+VERSION="${1:-1.1.1}"
 APP_NAME="ShotCraft"
 BUNDLE_NAME="담이"
 CERT_NAME="ShotCraft Local Dev"
@@ -167,6 +167,109 @@ EOF
     fi
 }
 
+render_dmg_background() {
+    local SRC="$1"
+    local DST="$2"
+    local VER="$3"
+    swift - "$SRC" "$DST" "$VER" << 'SWIFTEOF'
+import AppKit
+import CoreGraphics
+import Foundation
+
+let args = CommandLine.arguments
+let srcPath = args[1]
+let dstPath = args[2]
+let version = args[3]
+
+guard let data = try? Data(contentsOf: URL(fileURLWithPath: srcPath)),
+      let rep = NSBitmapImageRep(data: data),
+      let srcCG = rep.cgImage else {
+    fputs("Failed to load \(srcPath)\n", stderr)
+    exit(1)
+}
+
+let w = srcCG.width
+let h = srcCG.height
+let cs = CGColorSpaceCreateDeviceRGB()
+var buf = [UInt8](repeating: 0, count: w * h * 4)
+guard let ctx = CGContext(
+    data: &buf,
+    width: w,
+    height: h,
+    bitsPerComponent: 8,
+    bytesPerRow: w * 4,
+    space: cs,
+    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+) else {
+    exit(1)
+}
+
+ctx.draw(srcCG, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+let x0 = 440, x1 = 880
+let yTop = 166, yBot = 212
+for y in yTop...yBot {
+    let t = Double(y - yTop) / Double(yBot - yTop)
+    for x in x0...x1 {
+        let iTop = (yTop * w + x) * 4
+        let iBot = (yBot * w + x) * 4
+        let iDst = (y * w + x) * 4
+        for c in 0..<4 {
+            let v = Double(buf[iTop + c]) * (1.0 - t) + Double(buf[iBot + c]) * t
+            buf[iDst + c] = UInt8(min(255, max(0, v.rounded())))
+        }
+    }
+}
+
+guard let cleanCG = ctx.makeImage(),
+      let outRep = NSBitmapImageRep(
+          bitmapDataPlanes: nil,
+          pixelsWide: w,
+          pixelsHigh: h,
+          bitsPerSample: 8,
+          samplesPerPixel: 4,
+          hasAlpha: true,
+          isPlanar: false,
+          colorSpaceName: .deviceRGB,
+          bytesPerRow: 0,
+          bitsPerPixel: 0
+      ) else {
+    exit(1)
+}
+outRep.size = NSSize(width: w, height: h)
+
+NSGraphicsContext.saveGraphicsState()
+if let nsCtx = NSGraphicsContext(bitmapImageRep: outRep) {
+    NSGraphicsContext.current = nsCtx
+    nsCtx.cgContext.draw(cleanCG, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+    let text = "Mac OS Screen Shot · v\(version)" as NSString
+    let font = NSFont.systemFont(ofSize: 27.0, weight: .bold)
+    let color = NSColor(srgbRed: 107.0 / 255.0, green: 84.0 / 255.0, blue: 117.0 / 255.0, alpha: 1.0)
+    let attrs: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: color
+    ]
+    let size = text.size(withAttributes: attrs)
+    let drawX = (CGFloat(w) - size.width) / 2.0
+    let baselineY = CGFloat(h) - 198.0
+    text.draw(at: NSPoint(x: drawX, y: baselineY + font.descender), withAttributes: attrs)
+}
+NSGraphicsContext.restoreGraphicsState()
+
+guard let pngData = {
+    let targetPointSize = (rep.size.width > 0 && rep.size.width < CGFloat(w))
+        ? rep.size
+        : NSSize(width: CGFloat(w) / 2.0, height: CGFloat(h) / 2.0)
+    outRep.size = targetPointSize
+    return outRep.representation(using: .png, properties: [:])
+}() else {
+    exit(1)
+}
+try pngData.write(to: URL(fileURLWithPath: dstPath))
+SWIFTEOF
+}
+
 create_styled_dmg() {
     local APP_BUNDLE="$1"
     local DMG_NAME="$2"
@@ -181,7 +284,7 @@ create_styled_dmg() {
 
     cp -R "${APP_BUNDLE}" "${STAGING}/담이.app"
     ln -s /Applications "${STAGING}/Applications"
-    cp "${BG_IMAGE}" "${STAGING}/.background/background.png"
+    render_dmg_background "${BG_IMAGE}" "${STAGING}/.background/background.png" "${VERSION}"
 
     # Calculate needed size + generous headroom
     local SIZE_MB

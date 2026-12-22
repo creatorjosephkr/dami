@@ -600,7 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "담이 (Dami)",
-            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0",
+            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.1",
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)

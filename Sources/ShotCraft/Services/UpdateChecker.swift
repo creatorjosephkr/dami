@@ -18,7 +18,7 @@ final class UpdateChecker: ObservableObject {
     @Published var statusText: String = ""
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.1"
     }
 
     private struct GitHubRelease: Decodable {
