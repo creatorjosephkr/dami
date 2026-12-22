@@ -30,6 +30,31 @@ struct CanvasEditorView: NSViewRepresentable {
         let canvasView = EditorCanvasNSView(viewModel: viewModel)
         scrollView.documentView = canvasView
         context.coordinator.canvasView = canvasView
+        viewModel.activeCanvasCaptureContextProvider = { [weak canvasView, weak scrollView] in
+            guard let canvasView,
+                  let window = canvasView.window,
+                  window.isVisible else {
+                return nil
+            }
+            let visibleInView = canvasView.visibleRect
+            guard visibleInView.width > 1, visibleInView.height > 1 else { return nil }
+            let rectInWindow = canvasView.convert(visibleInView, to: nil)
+            let rectInScreenAppKit = window.convertToScreen(rectInWindow)
+            let primaryHeight = NSScreen.screens.first?.frame.height ?? window.screen?.frame.height ?? 0
+            let cgRect = CGRect(
+                x: rectInScreenAppKit.minX,
+                y: primaryHeight - rectInScreenAppKit.maxY,
+                width: rectInScreenAppKit.width,
+                height: rectInScreenAppKit.height
+            )
+            let magnification = scrollView?.magnification ?? 1.0
+            let effectiveZoom = max(0.1, canvasView.effectiveZoom * magnification)
+            return ActiveCanvasCaptureContext(
+                windowNumber: window.windowNumber,
+                canvasScreenRectCG: cgRect,
+                effectiveZoom: effectiveZoom
+            )
+        }
         return scrollView
     }
 
@@ -182,6 +207,7 @@ final class EditorCanvasNSView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     private var zoom: CGFloat { max(0.1, viewModel.zoom) }
+    var effectiveZoom: CGFloat { zoom }
 
     private func docPoint(from event: NSEvent) -> CGPoint {
         let p = convert(event.locationInWindow, from: nil)

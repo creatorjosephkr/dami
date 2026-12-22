@@ -36,6 +36,12 @@ enum CaptureDelayOption: Int, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct ActiveCanvasCaptureContext {
+    let windowNumber: Int
+    let canvasScreenRectCG: CGRect
+    let effectiveZoom: CGFloat
+}
+
 @MainActor
 final class EditorViewModel: ObservableObject {
     @Published var document: CanvasDocument = .empty() {
@@ -224,6 +230,7 @@ final class EditorViewModel: ObservableObject {
     var onRequestShowEditor: (() -> Void)?
     var onRequestShowOpenProject: (() -> Void)?
     var onProjectURLChanged: ((URL?) -> Void)?
+    var activeCanvasCaptureContextProvider: (() -> ActiveCanvasCaptureContext?)?
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
@@ -560,13 +567,62 @@ final class EditorViewModel: ObservableObject {
         }
     }
 
+    private static func snapshotOnScreenNormalWindows() -> [(windowNumber: Int, bounds: CGRect)] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        return list.compactMap { info in
+            let layer = info[kCGWindowLayer as String] as? Int ?? -1
+            guard layer == 0 else { return nil }
+            let alpha = info[kCGWindowAlpha as String] as? Double ?? 1.0
+            guard alpha > 0.05 else { return nil }
+            guard let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                  bounds.width > 10, bounds.height > 10,
+                  let windowNumber = info[kCGWindowNumber as String] as? Int else {
+                return nil
+            }
+            return (windowNumber: windowNumber, bounds: bounds)
+        }
+    }
+
+    private func preferredLogicalSizeForRegionCapture(
+        _ image: NSImage,
+        globalRect: CGRect,
+        on display: SCDisplay,
+        canvasContext: ActiveCanvasCaptureContext?,
+        onScreenWindows: [(windowNumber: Int, bounds: CGRect)]
+    ) -> CGSize? {
+        guard let ctx = canvasContext else { return nil }
+        let overlap = globalRect.intersection(ctx.canvasScreenRectCG)
+        guard !overlap.isNull, overlap.width > 1, overlap.height > 1 else { return nil }
+        let rectArea = max(1, globalRect.width * globalRect.height)
+        guard (overlap.width * overlap.height) >= rectArea * 0.15 else { return nil }
+
+        let samplePt = CGPoint(x: overlap.midX, y: overlap.midY)
+        guard let topmost = onScreenWindows.first(where: { $0.bounds.contains(samplePt) }),
+              topmost.windowNumber == ctx.windowNumber else {
+            return nil
+        }
+
+        let displayScale = ScreenCaptureService.displayScaleFactor(for: display.displayID)
+        let targetCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let rawW = targetCG.map { CGFloat($0.width) } ?? image.size.width
+        let rawH = targetCG.map { CGFloat($0.height) } ?? image.size.height
+        let divisor = max(0.01, displayScale * max(0.1, ctx.effectiveZoom))
+        return CGSize(width: max(1, rawW / divisor), height: max(1, rawH / divisor))
+    }
+
     private func performRegionCapture(append: Bool) {
         isAppendingCapture = append
         overlayCoordinator?.cancelActiveCapture()
         Task { [weak self] in
             guard let self else { return }
             do {
-                // Capture frozen snapshots BEFORE showing overlay/activating app so open menus stay visible
+                // Capture frozen snapshots and own-canvas context BEFORE showing overlay/activating app so open menus stay visible
+                let canvasContext = append ? self.activeCanvasCaptureContextProvider?() : nil
+                let onScreenWindows = append ? Self.snapshotOnScreenNormalWindows() : []
                 let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
                 let frozenMap = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.display.displayID, $0.image) })
                 let displays = snapshots.map(\.display)
@@ -581,13 +637,27 @@ final class EditorViewModel: ObservableObject {
                         guard let display = targetDisplay else { throw CaptureError.noDisplayFound }
                         if let frozen = frozenMap[display.displayID] {
                             let img = try ScreenCaptureService.cropRegion(rect, from: frozen, on: display)
-                            self.applyCapturedImage(img, isWindow: false, isRegion: true, append: append)
+                            let preferredSize = append ? self.preferredLogicalSizeForRegionCapture(
+                                img,
+                                globalRect: rect,
+                                on: display,
+                                canvasContext: canvasContext,
+                                onScreenWindows: onScreenWindows
+                            ) : nil
+                            self.applyCapturedImage(img, isWindow: false, isRegion: true, append: append, preferredLogicalSize: preferredSize)
                         } else {
                             Task { [weak self] in
                                 guard let self else { return }
                                 do {
                                     let img = try await ScreenCaptureService.captureRegion(rect, on: display)
-                                    self.applyCapturedImage(img, isWindow: false, isRegion: true, append: append)
+                                    let preferredSize = append ? self.preferredLogicalSizeForRegionCapture(
+                                        img,
+                                        globalRect: rect,
+                                        on: display,
+                                        canvasContext: canvasContext,
+                                        onScreenWindows: onScreenWindows
+                                    ) : nil
+                                    self.applyCapturedImage(img, isWindow: false, isRegion: true, append: append, preferredLogicalSize: preferredSize)
                                 } catch {
                                     self.showStatus(error.localizedDescription)
                                 }
@@ -655,13 +725,36 @@ final class EditorViewModel: ObservableObject {
         return displays.first { $0.displayID == targetID }
     }
 
-    func applyCapturedImage(_ image: NSImage, isWindow: Bool, isRegion: Bool, append: Bool) {
+    private func baseContentPixelScale() -> CGFloat {
+        guard let baseImage = document.baseImage,
+              let cgBase = baseImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              document.contentSize.width > 0,
+              document.contentSize.height > 0 else {
+            return 1.0
+        }
+        let scaleX = CGFloat(cgBase.width) / document.contentSize.width
+        let scaleY = CGFloat(cgBase.height) / document.contentSize.height
+        let scale = (scaleX + scaleY) * 0.5
+        return scale > 0.01 ? scale : 1.0
+    }
+
+    func applyCapturedImage(_ image: NSImage, isWindow: Bool, isRegion: Bool, append: Bool, preferredLogicalSize: CGSize? = nil) {
         pushUndoSnapshot()
 
         if append && document.baseImage != nil {
-            let maxW = min(image.size.width, document.contentSize.width * 0.75)
-            let ratio = image.size.height / max(1, image.size.width)
-            let size = CGSize(width: maxW, height: maxW * ratio)
+            let size: CGSize
+            if let preferredLogicalSize {
+                size = preferredLogicalSize
+            } else {
+                let baseScale = baseContentPixelScale()
+                let targetCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                let rawW = targetCG.map { CGFloat($0.width) } ?? image.size.width
+                let rawH = targetCG.map { CGFloat($0.height) } ?? image.size.height
+                size = CGSize(
+                    width: max(1, rawW / baseScale),
+                    height: max(1, rawH / baseScale)
+                )
+            }
             let center = CGPoint(
                 x: document.canvasSize.width / 2 - size.width / 2,
                 y: document.canvasSize.height / 2 - size.height / 2
