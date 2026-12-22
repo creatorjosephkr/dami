@@ -68,7 +68,20 @@ final class EditorViewModel: ObservableObject {
     @Published var activeStampKind: StampKind = .circleNumber
     @Published var nextStampNumber: Int = 1
     @Published var activeStampColor: CodableColor = .red
+    @Published var activeStampTextColor: CodableColor = StampProperties.default.textColor
+    @Published var activeStampShadow: ShadowStyle = StampProperties.default.shadow
     @Published var activeArrowStampStyle: ArrowStampStyle = .classic
+
+    func defaultStampProperties(for kind: StampKind? = nil) -> StampProperties {
+        var props = StampProperties.default
+        props.kind = kind ?? activeStampKind
+        props.number = nextStampNumber
+        props.color = activeStampColor
+        props.textColor = activeStampTextColor
+        props.shadow = activeStampShadow
+        props.arrowStyle = activeArrowStampStyle
+        return props
+    }
     @Published var activeCustomIconID: UUID?
     @Published var activeShapeColor: CodableColor = .red
     @Published var activeShapeWidth: Double = 4

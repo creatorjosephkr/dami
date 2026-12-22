@@ -2856,11 +2856,7 @@ final class EditorCanvasNSView: NSView {
     private func placeStamp(at point: CGPoint) {
         let size: CGFloat = CGFloat(viewModel.settings.model.defaultStampSize)
         let frame = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
-        var props = StampProperties.default
-        props.kind = viewModel.activeStampKind
-        props.number = viewModel.nextStampNumber
-        props.color = viewModel.activeStampColor
-        props.arrowStyle = viewModel.activeArrowStampStyle
+        let props = viewModel.defaultStampProperties()
         let layer = CanvasLayer(frame: frame, content: .stamp(props))
         viewModel.addLayer(layer)
         if props.kind == .circleNumber || props.kind == .squareNumber {

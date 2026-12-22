@@ -357,12 +357,15 @@ struct InspectorView: View {
                 }
             }
             colorRow("배경 색", color: props.color) { c in
+                viewModel.activeStampColor = c
                 viewModel.updateSelectedStamps { _, p in p.color = c }
             }
             colorRow("문자 색", color: props.textColor) { c in
+                viewModel.activeStampTextColor = c
                 viewModel.updateSelectedStamps { _, p in p.textColor = c }
             }
             shadowEditor("그림자", shadow: props.shadow) { s in
+                viewModel.activeStampShadow = s
                 viewModel.updateSelectedStamps { _, p in p.shadow = s }
             }
         }
@@ -382,6 +385,12 @@ struct InspectorView: View {
             }
             colorRow("배경 색", color: viewModel.activeStampColor) { c in
                 viewModel.activeStampColor = c
+            }
+            colorRow("문자 색", color: viewModel.activeStampTextColor) { c in
+                viewModel.activeStampTextColor = c
+            }
+            shadowEditor("그림자", shadow: viewModel.activeStampShadow) { s in
+                viewModel.activeStampShadow = s
             }
         }
     }
