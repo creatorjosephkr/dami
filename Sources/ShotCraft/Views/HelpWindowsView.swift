@@ -172,6 +172,9 @@ struct ShortcutsHelpView: View {
             title: "캡처 및 그리기",
             systemImage: "pencil.and.outline",
             items: [
+                ShortcutEntry(keys: "⌃ ⇧ 3", description: "전체 화면 캡처 (글로벌 단축키)"),
+                ShortcutEntry(keys: "⌃ ⇧ 4", description: "영역 캡처 (글로벌 단축키)"),
+                ShortcutEntry(keys: "⌃ ⇧ 5", description: "창 캡처 (글로벌 단축키)"),
                 ShortcutEntry(keys: "⇧ + 플로팅 바 캡처", description: "에디터가 열려 있을 때 현재 화면에 새 캡처·이미지 레이어로 추가"),
                 ShortcutEntry(keys: "⇧ + 드래그", description: "정사각형·정원 그리기, 각도 고정 직선·화살표, 비율 유지 크기 조절"),
                 ShortcutEntry(keys: "⌘ + 클릭 (꺾은선)", description: "⌘ 키를 누른 채 연속으로 꼭짓점 추가 (⌘ 키를 놓으면 완료)"),

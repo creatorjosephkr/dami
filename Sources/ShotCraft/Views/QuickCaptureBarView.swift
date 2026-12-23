@@ -85,7 +85,7 @@ struct QuickCaptureBarView: View {
                 systemImage: "display",
                 tooltip: isAppendMode
                     ? "현재 화면에 전체 화면 캡처 추가"
-                    : (viewModel.canAppendToCurrentCanvas ? "전체 화면 캡처 (Shift: 현재 화면에 추가)" : "전체 화면 캡처"),
+                    : (viewModel.canAppendToCurrentCanvas ? "전체 화면 캡처 (⌃⇧3 · Shift: 현재 화면에 추가)" : "전체 화면 캡처 (⌃⇧3)"),
                 tooltipID: "fullscreen",
                 iconOnly: !isExpanded
             ) {
@@ -99,7 +99,7 @@ struct QuickCaptureBarView: View {
                 systemImage: "viewfinder",
                 tooltip: isAppendMode
                     ? "현재 화면에 영역 캡처 추가"
-                    : (viewModel.canAppendToCurrentCanvas ? "선택한 영역을 캡처 (Shift: 현재 화면에 추가)" : "선택한 영역을 캡처"),
+                    : (viewModel.canAppendToCurrentCanvas ? "선택한 영역을 캡처 (⌃⇧4 · Shift: 현재 화면에 추가)" : "선택한 영역을 캡처 (⌃⇧4)"),
                 tooltipID: "region",
                 iconOnly: !isExpanded
             ) {
@@ -113,7 +113,7 @@ struct QuickCaptureBarView: View {
                 systemImage: "macwindow",
                 tooltip: isAppendMode
                     ? "현재 화면에 창 캡처 추가"
-                    : (viewModel.canAppendToCurrentCanvas ? "선택한 창을 캡처 (Shift: 현재 화면에 추가)" : "선택한 창을 캡처"),
+                    : (viewModel.canAppendToCurrentCanvas ? "선택한 창을 캡처 (⌃⇧5 · Shift: 현재 화면에 추가)" : "선택한 창을 캡처 (⌃⇧5)"),
                 tooltipID: "window",
                 iconOnly: !isExpanded
             ) {

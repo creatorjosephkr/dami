@@ -203,6 +203,7 @@ final class EditorViewModel: ObservableObject {
 
     // Display picker state
     @Published var showDisplayPicker: Bool = false
+    @Published var showResizeSheet: Bool = false
     @Published var availableDisplays: [SCDisplay] = []
     @Published var isAppendingCapture: Bool = false
     private var pendingDisplaySnapshots: [(display: SCDisplay, image: NSImage)] = []
@@ -792,6 +793,9 @@ final class EditorViewModel: ObservableObject {
     }
 
     func applyCapturedImage(_ image: NSImage, isWindow: Bool, isRegion: Bool, append: Bool, preferredLogicalSize: CGSize? = nil) {
+        if settings.model.captureSoundEnabled {
+            CaptureSoundPlayer.play()
+        }
         pushUndoSnapshot()
 
         if append && document.baseImage != nil {
@@ -1215,6 +1219,104 @@ final class EditorViewModel: ObservableObject {
         resetCropInsets()
         croppingLayerID = nil
         selectedTool = .select
+    }
+
+    // MARK: - Image Resize
+
+    func currentBasePixelSize() -> (width: Int, height: Int) {
+        if let base = document.baseImage,
+           let cg = base.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return (max(1, cg.width), max(1, cg.height))
+        }
+        return (max(1, Int(document.contentSize.width.rounded())), max(1, Int(document.contentSize.height.rounded())))
+    }
+
+    func requestResizeImage() {
+        guard document.baseImage != nil else {
+            showStatus("크기를 조절할 이미지가 없습니다.")
+            return
+        }
+        showResizeSheet = true
+    }
+
+    func applyImageResize(options: ImageResizeOptions) {
+        guard let baseImage = document.baseImage,
+              let cgBase = baseImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            showStatus("크기를 조절할 이미지가 없습니다.")
+            return
+        }
+
+        let srcW = max(1, cgBase.width)
+        let srcH = max(1, cgBase.height)
+        let dstW = max(1, options.targetPixelWidth)
+        let dstH = max(1, options.targetPixelHeight)
+
+        guard let resizedCG = ImageResizeService.resize(cgImage: cgBase, options: options) else {
+            showStatus("이미지 크기 조절에 실패했습니다.")
+            return
+        }
+
+        pushUndoSnapshot()
+
+        let scaleX = CGFloat(dstW) / CGFloat(srcW)
+        let scaleY = CGFloat(dstH) / CGFloat(srcH)
+        let avgScale = (scaleX + scaleY) * 0.5
+
+        let oldContent = document.contentSize
+        let newContent = CGSize(
+            width: max(1, (oldContent.width * scaleX).rounded()),
+            height: max(1, (oldContent.height * scaleY).rounded())
+        )
+        let oldPad = document.totalPadding
+        document.baseImage = NSImage(cgImage: resizedCG, size: NSSize(width: newContent.width, height: newContent.height))
+        document.contentSize = newContent
+        let newPad = document.totalPadding
+
+        for i in document.layers.indices {
+            let oldFrame = document.layers[i].frame
+            let relX = oldFrame.origin.x - oldPad
+            let relY = oldFrame.origin.y - oldPad
+            document.layers[i].frame = CGRect(
+                x: newPad + relX * scaleX,
+                y: newPad + relY * scaleY,
+                width: oldFrame.width * scaleX,
+                height: oldFrame.height * scaleY
+            )
+            if let sp = document.layers[i].startPoint {
+                document.layers[i].startPoint = CGPoint(
+                    x: newPad + (sp.x - oldPad) * scaleX,
+                    y: newPad + (sp.y - oldPad) * scaleY
+                )
+            }
+            if let ep = document.layers[i].endPoint {
+                document.layers[i].endPoint = CGPoint(
+                    x: newPad + (ep.x - oldPad) * scaleX,
+                    y: newPad + (ep.y - oldPad) * scaleY
+                )
+            }
+            if let pts = document.layers[i].controlPoints {
+                document.layers[i].controlPoints = pts.map {
+                    CGPoint(
+                        x: newPad + ($0.x - oldPad) * scaleX,
+                        y: newPad + ($0.y - oldPad) * scaleY
+                    )
+                }
+            }
+            switch document.layers[i].content {
+            case .shape(var props):
+                props.strokeWidth = max(0.5, props.strokeWidth * Double(avgScale))
+                document.layers[i].content = .shape(props)
+            case .text(var props):
+                props.fontSize = max(6, props.fontSize * Double(avgScale))
+                props.strokeWidth = max(0, props.strokeWidth * Double(avgScale))
+                document.layers[i].content = .text(props)
+            default:
+                break
+            }
+        }
+
+        let upscalingLabel = options.isUpscaling(originalWidth: srcW, originalHeight: srcH) ? " · 업스케일: \(options.upscaleMode.label)" : ""
+        showStatus("이미지 크기 조절 완료: \(dstW)×\(dstH) px\(upscalingLabel)")
     }
 
     func applyCrop() {

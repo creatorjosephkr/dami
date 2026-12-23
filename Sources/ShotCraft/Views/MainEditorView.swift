@@ -314,6 +314,9 @@ struct MainEditorView: View {
         .sheet(isPresented: $viewModel.showDisplayPicker) {
             displayPickerSheet
         }
+        .sheet(isPresented: $viewModel.showResizeSheet) {
+            ImageResizeSheetView(viewModel: viewModel)
+        }
         .sheet(isPresented: $showSponsorSheet) {
             SponsorSheetView()
         }
@@ -639,16 +642,34 @@ struct MainEditorView: View {
             .help("작업 프로젝트 저장 / 불러오기 (.dami)")
 
             Button {
-                viewModel.copyToClipboard()
+                viewModel.requestResizeImage()
             } label: {
-                Label("복사", systemImage: "doc.on.doc")
+                Label("크기 조절", systemImage: "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
                     .padding(.horizontal, 10)
                     .frame(height: 32)
                     .background(theme.buttonBackground)
                     .cornerRadius(6)
             }
             .buttonStyle(.plain)
+            .fixedSize()
+            .disabled(viewModel.document.baseImage == nil)
+            .help("이미지 크기 조절 (픽셀 / 퍼센트 · 품질 및 업스케일링 설정)")
+
+            Button {
+                viewModel.copyToClipboard()
+            } label: {
+                Label("복사", systemImage: "doc.on.doc")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(theme.buttonBackground)
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
             .keyboardShortcut("c", modifiers: [.command, .shift])
 
             Button {
@@ -656,6 +677,7 @@ struct MainEditorView: View {
             } label: {
                 Label("이미지 저장", systemImage: "square.and.arrow.down")
                     .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
                     .foregroundColor(.white)
                     .padding(.horizontal, 12)
                     .frame(height: 32)
@@ -663,6 +685,7 @@ struct MainEditorView: View {
                     .cornerRadius(6)
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .keyboardShortcut("s", modifiers: .command)
 
             Button {
@@ -674,12 +697,14 @@ struct MainEditorView: View {
             } label: {
                 Label("닫기", systemImage: "xmark")
                     .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
                     .padding(.horizontal, 10)
                     .frame(height: 32)
                     .background(theme.buttonBackground)
                     .cornerRadius(6)
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .help("에디터 창 닫기")
         }
         .padding(.horizontal, 12)

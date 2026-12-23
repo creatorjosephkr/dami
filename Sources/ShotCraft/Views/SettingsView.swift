@@ -141,6 +141,14 @@ struct SettingsView: View {
             }
 
             Section("저장 및 클립보드") {
+                HStack {
+                    Toggle("캡처 시 효과음 재생", isOn: $draftModel.captureSoundEnabled)
+                    Spacer()
+                    Button("미리듣기") {
+                        CaptureSoundPlayer.play()
+                    }
+                    .controlSize(.small)
+                }
                 Toggle("캡처 시 클립보드 자동 저장 (투명도 유지 PNG)", isOn: $draftModel.autoCopyToClipboard)
                 Toggle("캡처 시 파일 자동 저장", isOn: $draftModel.autoSaveToFile)
                 HStack {

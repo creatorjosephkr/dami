@@ -8,6 +8,7 @@ final class AppSettings: ObservableObject {
 
     struct DataModel: Codable {
         var autoCopyToClipboard: Bool = true
+        var captureSoundEnabled: Bool = true
         var autoSaveToFile: Bool = false
         var autoSaveFolder: String = {
             let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
@@ -56,6 +57,7 @@ final class AppSettings: ObservableObject {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             autoCopyToClipboard = try c.decodeIfPresent(Bool.self, forKey: .autoCopyToClipboard) ?? true
+            captureSoundEnabled = try c.decodeIfPresent(Bool.self, forKey: .captureSoundEnabled) ?? true
             autoSaveToFile = try c.decodeIfPresent(Bool.self, forKey: .autoSaveToFile) ?? false
             let defaultDesktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()
             autoSaveFolder = try c.decodeIfPresent(String.self, forKey: .autoSaveFolder) ?? defaultDesktop

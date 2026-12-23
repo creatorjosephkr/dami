@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     private var barLogicalCenterX: CGFloat?
     private var barLogicalCenterY: CGFloat?
     private var isCaptureBarDockedToEditor: Bool = false
+    private var wasCaptureBarExpandedBeforeEditor: Bool = true
     private var barDockWorkItem: DispatchWorkItem?
     private var barFollowWorkItem: DispatchWorkItem?
     private var localFlagsMonitor: Any?
@@ -49,11 +50,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             self?.updateEditorWindowTitle(for: url)
         }
         installModifierKeyMonitors()
+        installGlobalCaptureHotKeys()
         showCaptureBar()
         UpdateChecker.shared.checkForUpdates(silent: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        GlobalHotKeyManager.shared.unregisterAll()
         if let local = localFlagsMonitor {
             NSEvent.removeMonitor(local)
             localFlagsMonitor = nil
@@ -84,6 +87,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
                 updateShift(event.modifierFlags)
             }
         }
+    }
+
+    private func installGlobalCaptureHotKeys() {
+        GlobalHotKeyManager.shared.onAction = { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .fullScreenCapture:
+                self.viewModel.startFullScreenCaptureFlow(append: false)
+            case .regionCapture:
+                self.viewModel.startRegionCapture(append: false)
+            case .windowCapture:
+                self.viewModel.startWindowCapture(append: false)
+            }
+        }
+        GlobalHotKeyManager.shared.registerDefaultHotKeys()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -367,16 +385,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         }
 
         let editorView = MainEditorView(viewModel: viewModel)
-            .frame(minWidth: 1080, minHeight: 640)
+            .frame(minWidth: 1200, minHeight: 640)
         let hosting = NSHostingView(rootView: editorView)
 
+        let desiredWidth: CGFloat = 1580
         let desiredHeight: CGFloat = 900
-        let screenMaxHeight = (NSScreen.main ?? NSScreen.screens.first)
-            .map { $0.visibleFrame.height - 36 } ?? desiredHeight
-        let initialHeight = max(640, min(desiredHeight, screenMaxHeight))
+        let visibleFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+        let initialWidth = visibleFrame.map { max(1200, min(desiredWidth, $0.width - 24)) } ?? desiredWidth
+        let initialHeight = visibleFrame.map { max(640, min(desiredHeight, $0.height - 36)) } ?? desiredHeight
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1464, height: initialHeight),
+            contentRect: NSRect(x: 0, y: 0, width: initialWidth, height: initialHeight),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -459,6 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
     private func collapseAndDockCaptureBar(to editor: NSWindow) {
         guard barWindow != nil else { return }
+        wasCaptureBarExpandedBeforeEditor = barState.isExpanded
         barDockWorkItem?.cancel()
         barDockWorkItem = nil
         barFollowWorkItem?.cancel()
@@ -600,7 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "담이 (Dami)",
-            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.1",
+            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0",
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)
@@ -739,7 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             barDockWorkItem = nil
             barFollowWorkItem?.cancel()
             barFollowWorkItem = nil
-            if barWindow != nil && !barState.isExpanded {
+            if barWindow != nil && wasCaptureBarExpandedBeforeEditor && !barState.isExpanded {
                 setCaptureBarExpanded(true, animated: true)
             }
         }
@@ -755,15 +775,22 @@ struct ShotCraftApp: App {
             Button("전체 화면 캡처") {
                 appDelegate.viewModel.startFullScreenCaptureFlow(append: false)
             }
+            .keyboardShortcut("3", modifiers: [.control, .shift])
             Button("사각형 영역 캡처") {
                 appDelegate.viewModel.startRegionCapture(append: false)
             }
+            .keyboardShortcut("4", modifiers: [.control, .shift])
             Button("창 캡처") {
                 appDelegate.viewModel.startWindowCapture(append: false)
             }
+            .keyboardShortcut("5", modifiers: [.control, .shift])
             Button("이미지 파일 불러오기...") {
                 appDelegate.viewModel.importImageLayer()
             }
+            ResizeImageMenuButton(
+                viewModel: appDelegate.viewModel,
+                onOpenEditor: { appDelegate.openEditorWindow() }
+            )
             Divider()
             Button("프로젝트 열기...") {
                 appDelegate.viewModel.openProject()
@@ -882,6 +909,13 @@ struct ShotCraftApp: App {
                     }
                 }
                 .keyboardShortcut("a", modifiers: .command)
+
+                Divider()
+
+                ResizeImageMenuButton(
+                    viewModel: appDelegate.viewModel,
+                    onOpenEditor: { appDelegate.openEditorWindow() }
+                )
             }
             CommandGroup(replacing: .help) {
                 Button("단축키 안내...") {
@@ -892,5 +926,18 @@ struct ShotCraftApp: App {
                 }
             }
         }
+    }
+}
+
+private struct ResizeImageMenuButton: View {
+    @ObservedObject var viewModel: EditorViewModel
+    let onOpenEditor: () -> Void
+
+    var body: some View {
+        Button("이미지 크기 조절...") {
+            onOpenEditor()
+            viewModel.requestResizeImage()
+        }
+        .disabled(viewModel.document.baseImage == nil)
     }
 }
