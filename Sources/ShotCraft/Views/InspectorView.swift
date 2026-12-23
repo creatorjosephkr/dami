@@ -30,6 +30,9 @@ struct InspectorView: View {
                     if viewModel.selectedTool == .stamp {
                         stampToolInspectorSection
                         Divider()
+                    } else if viewModel.selectedTool == .marquee {
+                        marqueeToolInspectorSection
+                        Divider()
                     } else if viewModel.selectedTool == .mosaic {
                         mosaicToolInspectorSection
                         Divider()
@@ -473,6 +476,109 @@ struct InspectorView: View {
         }
     }
 
+    private var marqueeToolInspectorSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("마크 도구 (영역 선택 · 복사/붙여넣기)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+
+            Picker("영역 형태", selection: $viewModel.activeMarqueeMode) {
+                ForEach(MarqueeSelectionMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if viewModel.activeMarqueeMode == .rectangle {
+                Toggle("모서리 라운드", isOn: $viewModel.activeMarqueeCornerRadiusEnabled)
+                if viewModel.activeMarqueeCornerRadiusEnabled {
+                    sliderRow("라운드", value: viewModel.activeMarqueeCornerRadius, range: 0...120) { v in
+                        viewModel.activeMarqueeCornerRadius = v
+                    }
+                }
+            }
+
+            if viewModel.hasActiveMarqueeSelection, let r = viewModel.activeMarqueeRect {
+                Divider()
+
+                Text("선택 영역 위치 및 크기")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.secondary)
+
+                if viewModel.activeMarqueeFreehandPoints == nil {
+                    let maxW = max(10, Double(viewModel.document.canvasSize.width))
+                    let maxH = max(10, Double(viewModel.document.canvasSize.height))
+                    sliderRow("X 위치", value: Double(r.origin.x), range: 0...max(0, maxW - Double(r.width))) { v in
+                        var nr = r
+                        nr.origin.x = CGFloat(v)
+                        viewModel.activeMarqueeRect = nr
+                    }
+                    sliderRow("Y 위치", value: Double(r.origin.y), range: 0...max(0, maxH - Double(r.height))) { v in
+                        var nr = r
+                        nr.origin.y = CGFloat(v)
+                        viewModel.activeMarqueeRect = nr
+                    }
+                    sliderRow("너비 (W)", value: Double(r.width), range: 4...maxW) { v in
+                        var nr = r
+                        nr.size.width = CGFloat(min(v, maxW - Double(r.origin.x)))
+                        viewModel.activeMarqueeRect = nr
+                    }
+                    sliderRow("높이 (H)", value: Double(r.height), range: 4...maxH) { v in
+                        var nr = r
+                        nr.size.height = CGFloat(min(v, maxH - Double(r.origin.y)))
+                        viewModel.activeMarqueeRect = nr
+                    }
+                } else {
+                    Text("자유형 영역: \(Int(r.width.rounded())) × \(Int(r.height.rounded())) px")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                Button {
+                    viewModel.copyActiveMarqueeToClipboard()
+                } label: {
+                    Label("영역 복사 (⌘C)", systemImage: "doc.on.doc")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .background(theme.buttonBackground)
+                        .foregroundColor(theme.primaryText)
+                        .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.pasteActiveMarqueeAsLayer()
+                } label: {
+                    Label("복제하기 (⌘J)", systemImage: "plus.rectangle.on.rectangle")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .background(theme.accent)
+                        .foregroundColor(.white)
+                        .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.clearMarqueeSelection()
+                } label: {
+                    Text("영역 선택 해제 (ESC)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 26)
+                        .background(Color.secondary.opacity(0.12))
+                        .foregroundColor(.secondary)
+                        .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text("드래그해 영역을 지정한 뒤 크기·라운드 등의 속성을 조절하고 직접 복사/붙여넣기 하세요.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
     private var mosaicToolInspectorSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("모자이크 / 블러 도구")
@@ -602,6 +708,19 @@ struct InspectorView: View {
             }
             .buttonStyle(.plain)
             .help("이 이미지에서 개체를 인식해 복사하거나 배경을 제거합니다")
+
+            Button {
+                viewModel.saveImageLayer(id: id)
+            } label: {
+                Label("개별 이미지로 저장...", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background(theme.buttonBackground)
+                    .foregroundColor(theme.primaryText)
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .help("선택한 이미지 레이어만 별도 파일(PNG/JPG)로 저장합니다")
 
             borderEditor("테두리 & 라운드", border: border) { b in
                 viewModel.updateLayer(id: id) { $0.content = .image(image, border: b, shadow: shadow) }

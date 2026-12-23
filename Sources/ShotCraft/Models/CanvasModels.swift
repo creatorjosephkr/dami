@@ -346,6 +346,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
     case text
     case stamp
     case customIcon
+    case marquee
     case mosaic
 
     var id: String { rawValue }
@@ -366,6 +367,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
         case .text: return "텍스트"
         case .stamp: return "스탬프"
         case .customIcon: return "아이콘"
+        case .marquee: return "마크"
         case .mosaic: return "모자이크"
         }
     }
@@ -386,6 +388,7 @@ enum ToolKind: String, CaseIterable, Identifiable {
         case .text: return "textformat"
         case .stamp: return "number.circle"
         case .customIcon: return "star.square.on.square"
+        case .marquee: return "rectangle.dashed"
         case .mosaic: return "checkerboard.rectangle"
         }
     }
@@ -467,6 +470,12 @@ enum StampKind: String, Codable, CaseIterable, Identifiable {
     case copy
     case thumbsUp
     case thumbsDown
+    case plus
+    case minus
+    case multiply
+    case divide
+    case plusMinus
+    case equal
 
     var id: String { rawValue }
 
@@ -484,6 +493,12 @@ enum StampKind: String, Codable, CaseIterable, Identifiable {
         case .copy: return "복사"
         case .thumbsUp: return "추천"
         case .thumbsDown: return "비추천"
+        case .plus: return "플러스"
+        case .minus: return "빼기"
+        case .multiply: return "곱하기"
+        case .divide: return "나누기"
+        case .plusMinus: return "오차"
+        case .equal: return "이퀄"
         }
     }
 }
@@ -523,6 +538,22 @@ enum ArrowStampStyle: String, Codable, CaseIterable, Identifiable {
         case .slim: return "arrow.right"
         case .circleBadge: return "arrow.right.circle.fill"
         case .curved: return "arrowshape.turn.up.right.fill"
+        }
+    }
+}
+
+enum MarqueeSelectionMode: String, Codable, CaseIterable, Identifiable {
+    case rectangle
+    case ellipse
+    case freehand
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .rectangle: return "사각형"
+        case .ellipse: return "원형"
+        case .freehand: return "자유형"
         }
     }
 }

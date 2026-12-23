@@ -1154,9 +1154,88 @@ enum CanvasRenderer {
             drawSymbolBadge("hand.thumbsup.fill", bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
         case .thumbsDown:
             drawSymbolBadge("hand.thumbsdown.fill", bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
+        case .plus, .minus, .multiply, .divide, .plusMinus, .equal:
+            drawMathSymbolStamp(props.kind, bgColor: props.color.cgColor, fgColor: props.textColor.cgColor, in: rect, cg: cg)
         }
 
         cg.restoreGState()
+    }
+
+    private static func drawMathSymbolStamp(
+        _ kind: StampKind,
+        bgColor: CGColor,
+        fgColor: CGColor,
+        in rect: CGRect,
+        cg: CGContext
+    ) {
+        let minSide = min(rect.width, rect.height)
+        let cx = rect.midX
+        let cy = rect.midY
+        let strokeW = max(2.2, minSide * 0.115)
+        let halfLen = minSide * 0.23
+
+        cg.setFillColor(bgColor)
+        cg.fillEllipse(in: rect)
+
+        cg.setStrokeColor(fgColor)
+        cg.setFillColor(fgColor)
+        cg.setLineWidth(strokeW)
+        cg.setLineCap(.round)
+        cg.setLineJoin(.round)
+
+        switch kind {
+        case .plus:
+            cg.move(to: CGPoint(x: cx - halfLen, y: cy))
+            cg.addLine(to: CGPoint(x: cx + halfLen, y: cy))
+            cg.move(to: CGPoint(x: cx, y: cy - halfLen))
+            cg.addLine(to: CGPoint(x: cx, y: cy + halfLen))
+            cg.strokePath()
+
+        case .minus:
+            cg.move(to: CGPoint(x: cx - halfLen, y: cy))
+            cg.addLine(to: CGPoint(x: cx + halfLen, y: cy))
+            cg.strokePath()
+
+        case .multiply:
+            let d = halfLen * 0.78
+            cg.move(to: CGPoint(x: cx - d, y: cy - d))
+            cg.addLine(to: CGPoint(x: cx + d, y: cy + d))
+            cg.move(to: CGPoint(x: cx - d, y: cy + d))
+            cg.addLine(to: CGPoint(x: cx + d, y: cy - d))
+            cg.strokePath()
+
+        case .divide:
+            cg.move(to: CGPoint(x: cx - halfLen, y: cy))
+            cg.addLine(to: CGPoint(x: cx + halfLen, y: cy))
+            cg.strokePath()
+            let dotR = max(1.6, minSide * 0.068)
+            let dotOffset = minSide * 0.175
+            cg.fillEllipse(in: CGRect(x: cx - dotR, y: cy - dotOffset - dotR, width: dotR * 2, height: dotR * 2))
+            cg.fillEllipse(in: CGRect(x: cx - dotR, y: cy + dotOffset - dotR, width: dotR * 2, height: dotR * 2))
+
+        case .plusMinus:
+            let pmHalf = halfLen * 0.85
+            let plusCenterY = cy - minSide * 0.065
+            let minusY = cy + minSide * 0.185
+            cg.move(to: CGPoint(x: cx - pmHalf, y: plusCenterY))
+            cg.addLine(to: CGPoint(x: cx + pmHalf, y: plusCenterY))
+            cg.move(to: CGPoint(x: cx, y: plusCenterY - pmHalf * 0.88))
+            cg.addLine(to: CGPoint(x: cx, y: plusCenterY + pmHalf * 0.88))
+            cg.move(to: CGPoint(x: cx - pmHalf, y: minusY))
+            cg.addLine(to: CGPoint(x: cx + pmHalf, y: minusY))
+            cg.strokePath()
+
+        case .equal:
+            let gap = minSide * 0.095
+            cg.move(to: CGPoint(x: cx - halfLen, y: cy - gap))
+            cg.addLine(to: CGPoint(x: cx + halfLen, y: cy - gap))
+            cg.move(to: CGPoint(x: cx - halfLen, y: cy + gap))
+            cg.addLine(to: CGPoint(x: cx + halfLen, y: cy + gap))
+            cg.strokePath()
+
+        default:
+            break
+        }
     }
 
     private static func drawArrowStamp(_ props: StampProperties, in rect: CGRect, cg: CGContext) {

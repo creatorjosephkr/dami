@@ -388,7 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             .frame(minWidth: 1200, minHeight: 640)
         let hosting = NSHostingView(rootView: editorView)
 
-        let desiredWidth: CGFloat = 1580
+        let desiredWidth: CGFloat = 1748
         let desiredHeight: CGFloat = 900
         let visibleFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
         let initialWidth = visibleFrame.map { max(1200, min(desiredWidth, $0.width - 24)) } ?? desiredWidth
@@ -540,8 +540,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         let hosting = NSHostingView(rootView: projectView)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 320),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 500),
+            styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -620,7 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "담이 (Dami)",
-            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0",
+            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.0",
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)
@@ -784,6 +784,14 @@ struct ShotCraftApp: App {
                 appDelegate.viewModel.startWindowCapture(append: false)
             }
             .keyboardShortcut("5", modifiers: [.control, .shift])
+            Button("빈 캔버스...") {
+                appDelegate.openEditorWindow()
+                appDelegate.viewModel.requestNewCanvas()
+            }
+            Button("이미지 가져오기...") {
+                appDelegate.openEditorWindow()
+                appDelegate.viewModel.importImageLayer(append: true)
+            }
             Button("이미지 파일 불러오기...") {
                 appDelegate.viewModel.importImageLayer()
             }
@@ -848,6 +856,18 @@ struct ShotCraftApp: App {
                 }
             }
             CommandGroup(after: .newItem) {
+                Button("빈 캔버스...") {
+                    appDelegate.openEditorWindow()
+                    appDelegate.viewModel.requestNewCanvas()
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
+                Button("이미지 가져오기...") {
+                    appDelegate.openEditorWindow()
+                    appDelegate.viewModel.importImageLayer(append: true)
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+
                 Button("프로젝트 열기...") {
                     appDelegate.viewModel.openProject()
                 }

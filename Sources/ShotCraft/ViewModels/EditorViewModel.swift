@@ -136,6 +136,17 @@ final class EditorViewModel: ObservableObject {
     @Published var activeMosaicSelectionMode: MosaicSelectionMode = .rectangle
     @Published var activeMosaicCornerRadiusEnabled: Bool = false
     @Published var activeMosaicCornerRadius: Double = 16
+    @Published var activeMarqueeMode: MarqueeSelectionMode = .rectangle
+    @Published var activeMarqueeCornerRadiusEnabled: Bool = false
+    @Published var activeMarqueeCornerRadius: Double = 16
+    @Published var activeMarqueeRect: CGRect? = nil
+    @Published var activeMarqueeFreehandPoints: [CGPoint]? = nil
+
+    var hasActiveMarqueeSelection: Bool {
+        if let r = activeMarqueeRect, r.width >= 4, r.height >= 4 { return true }
+        if let pts = activeMarqueeFreehandPoints, pts.count >= 3 { return true }
+        return false
+    }
 
     // Crop state (insets in logical content points from each edge)
     @Published var croppingLayerID: UUID?
@@ -204,6 +215,7 @@ final class EditorViewModel: ObservableObject {
     // Display picker state
     @Published var showDisplayPicker: Bool = false
     @Published var showResizeSheet: Bool = false
+    @Published var showNewCanvasSheet: Bool = false
     @Published var availableDisplays: [SCDisplay] = []
     @Published var isAppendingCapture: Bool = false
     private var pendingDisplaySnapshots: [(display: SCDisplay, image: NSImage)] = []
@@ -245,6 +257,7 @@ final class EditorViewModel: ObservableObject {
     var onRequestShowOpenProject: (() -> Void)?
     var onProjectURLChanged: ((URL?) -> Void)?
     var activeCanvasCaptureContextProvider: (() -> ActiveCanvasCaptureContext?)?
+    var visibleDocumentRectProvider: (() -> CGRect?)?
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
@@ -373,7 +386,7 @@ final class EditorViewModel: ObservableObject {
     }
 
     func confirmCloseEditor() -> Bool {
-        guard hasContent else {
+        guard hasContent && hasUnsavedProjectChanges else {
             resetDocument()
             return true
         }
@@ -933,10 +946,7 @@ final class EditorViewModel: ObservableObject {
             let targetW = min(image.size.width, baseW * 0.65)
             let ratio = image.size.height / max(1, image.size.width)
             let size = CGSize(width: max(40, targetW), height: max(40, targetW * ratio))
-            let origin = CGPoint(
-                x: document.canvasSize.width / 2 - size.width / 2,
-                y: document.canvasSize.height / 2 - size.height / 2
-            )
+            let origin = preferredPasteOrigin(forSize: size)
             let layer = CanvasLayer(
                 frame: CGRect(origin: origin, size: size),
                 content: .image(image, border: .none, shadow: .none)
@@ -996,6 +1006,356 @@ final class EditorViewModel: ObservableObject {
         let delta = newPad - oldPad
         if abs(delta) > 0.001 {
             shiftAllLayers(dx: delta, dy: delta)
+        }
+    }
+
+    // MARK: - New Blank Canvas
+
+    func requestNewCanvas() {
+        onRequestShowEditor?()
+        showNewCanvasSheet = true
+    }
+
+    func selectNewCanvasAreaFromScreen(name: String, dpi: Int) {
+        let finalName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "새 캔버스" : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeDPI = max(1, min(dpi, 1200))
+
+        overlayCoordinator?.cancelActiveCapture()
+        let coordinator = CaptureOverlayCoordinator()
+        overlayCoordinator = coordinator
+
+        let wasEditorVisible = isEditorWindowVisible
+        let editorWindow = NSApp.windows.first(where: { $0.title.contains("Screen Shot") })
+        if wasEditorVisible {
+            editorWindow?.orderOut(nil)
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self else { return }
+            coordinator.beginRegionCapture { [weak self] rect, _ in
+                guard let self else { return }
+                self.overlayCoordinator = nil
+                if wasEditorVisible {
+                    editorWindow?.makeKeyAndOrderFront(nil)
+                }
+                guard let rect else {
+                    // User cancelled with ESC -> reopen sheet
+                    self.showNewCanvasSheet = true
+                    NSApp.activate(ignoringOtherApps: true)
+                    return
+                }
+                let w = max(1, Int(rect.width.rounded()))
+                let h = max(1, Int(rect.height.rounded()))
+                self.createBlankCanvas(name: finalName, width: w, height: h, dpi: safeDPI)
+            }
+        }
+    }
+
+    func createBlankCanvas(name: String, width: Int, height: Int, dpi: Int) {
+        if !confirmBeforeReplacingDocument() {
+            return
+        }
+
+        let w = max(1, min(width, 16000))
+        let h = max(1, min(height, 16000))
+        let safeDPI = max(1, min(dpi, 1200))
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: w,
+            pixelsHigh: h,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            showStatus("빈 캔버스 생성에 실패했습니다.")
+            return
+        }
+
+        let logicalSize = NSSize(
+            width: CGFloat(w) * 72.0 / CGFloat(safeDPI),
+            height: CGFloat(h) * 72.0 / CGFloat(safeDPI)
+        )
+        rep.size = logicalSize
+
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: w, height: h).fill()
+            ctx.flushGraphics()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        let image = NSImage(size: NSSize(width: w, height: h))
+        image.addRepresentation(rep)
+
+        pushUndoSnapshot()
+        var newDoc = CanvasDocument(contentSize: CGSize(width: w, height: h), baseImage: image)
+        newDoc.baseShadow = .none
+        newDoc.baseBorder = .none
+        newDoc.showWatermark = false
+        document = newDoc
+        settings.model.canvasBackground = .darkTransparent
+        currentProjectURL = nil
+        selectedLayerIDs.removeAll()
+        nextStampNumber = 1
+        zoom = 1.0
+        selectedTool = .select
+        onRequestShowEditor?()
+        NSApp.activate(ignoringOtherApps: true)
+        showStatus("빈 캔버스 생성: \(name) (\(w)×\(h) px, \(safeDPI) dpi)")
+    }
+
+    // MARK: - Marquee Selection Copy & Paste / Save Image Layer
+
+    func setMarqueeSelection(rect: CGRect?, freehandPoints: [CGPoint]?) {
+        let canvasBounds = CGRect(origin: .zero, size: document.canvasSize)
+        if let freehandPoints, freehandPoints.count >= 3 {
+            activeMarqueeFreehandPoints = freehandPoints
+            activeMarqueeRect = freehandPoints.reduce(CGRect.null) { acc, pt in
+                acc.union(CGRect(origin: pt, size: .zero))
+            }.intersection(canvasBounds)
+            showStatus("자유형 마크 영역이 선택되었습니다. 복사(⌘C) 또는 붙여넣기를 실행하세요.")
+        } else if let rect {
+            let clipped = rect.intersection(canvasBounds)
+            guard clipped.width >= 4, clipped.height >= 4 else {
+                clearMarqueeSelection()
+                return
+            }
+            activeMarqueeFreehandPoints = nil
+            activeMarqueeRect = clipped
+            showStatus("마크 영역(\(Int(clipped.width.rounded()))×\(Int(clipped.height.rounded())))이 선택되었습니다. 속성 조절 후 복사/붙여넣기 하세요.")
+        } else {
+            clearMarqueeSelection()
+        }
+    }
+
+    func clearMarqueeSelection() {
+        activeMarqueeRect = nil
+        activeMarqueeFreehandPoints = nil
+    }
+
+    private func extractActiveMarquee() -> (image: NSImage, cgImage: CGImage, rect: CGRect)? {
+        guard document.baseImage != nil || !document.layers.isEmpty else {
+            showStatus("복사할 영역이 없습니다.")
+            return nil
+        }
+
+        let targetRect: CGRect
+        let freehandPoints = activeMarqueeFreehandPoints
+        if let freehandPoints, freehandPoints.count >= 3 {
+            var minX = CGFloat.greatestFiniteMagnitude
+            var minY = CGFloat.greatestFiniteMagnitude
+            var maxX = -CGFloat.greatestFiniteMagnitude
+            var maxY = -CGFloat.greatestFiniteMagnitude
+            for pt in freehandPoints {
+                minX = min(minX, pt.x)
+                minY = min(minY, pt.y)
+                maxX = max(maxX, pt.x)
+                maxY = max(maxY, pt.y)
+            }
+            targetRect = CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+        } else if let rect = activeMarqueeRect {
+            targetRect = rect
+        } else {
+            showStatus("먼저 마크 영역을 선택하세요.")
+            return nil
+        }
+
+        let canvasBounds = CGRect(origin: .zero, size: document.canvasSize)
+        let clippedRect = targetRect.intersection(canvasBounds)
+        guard clippedRect.width >= 4, clippedRect.height >= 4 else {
+            showStatus("유효한 영역을 선택하세요.")
+            return nil
+        }
+
+        let fullImage = CanvasRenderer.renderDocument(
+            document,
+            watermark: settings.model.watermark,
+            scale: 1.0,
+            includeWatermark: false,
+            backgroundColor: nil
+        )
+        guard let fullCG = fullImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            showStatus("이미지 렌더링에 실패했습니다.")
+            return nil
+        }
+
+        let scaleX = CGFloat(fullCG.width) / max(1, document.canvasSize.width)
+        let scaleY = CGFloat(fullCG.height) / max(1, document.canvasSize.height)
+        let outW = max(1, Int((clippedRect.width * scaleX).rounded()))
+        let outH = max(1, Int((clippedRect.height * scaleY).rounded()))
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let ctx = CGContext(
+            data: nil,
+            width: outW,
+            height: outH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            showStatus("영역 추출에 실패했습니다.")
+            return nil
+        }
+
+        ctx.clear(CGRect(x: 0, y: 0, width: outW, height: outH))
+
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: CGFloat(outH))
+        ctx.scaleBy(x: scaleX, y: -scaleY)
+        ctx.translateBy(x: -clippedRect.minX, y: -clippedRect.minY)
+
+        if let pts = freehandPoints, pts.count >= 3 {
+            let path = CGMutablePath()
+            path.move(to: pts[0])
+            for pt in pts.dropFirst() {
+                path.addLine(to: pt)
+            }
+            path.closeSubpath()
+            ctx.addPath(path)
+            ctx.clip()
+        } else if activeMarqueeMode == .ellipse {
+            ctx.addEllipse(in: targetRect)
+            ctx.clip()
+        } else if activeMarqueeMode == .rectangle && activeMarqueeCornerRadiusEnabled && activeMarqueeCornerRadius > 0 {
+            let maxR = min(targetRect.width, targetRect.height) / 2.0
+            let r = min(CGFloat(activeMarqueeCornerRadius), maxR)
+            let path = CGPath(roundedRect: targetRect, cornerWidth: r, cornerHeight: r, transform: nil)
+            ctx.addPath(path)
+            ctx.clip()
+        } else {
+            ctx.addRect(targetRect)
+            ctx.clip()
+        }
+
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: document.canvasSize.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(fullCG, in: CGRect(origin: .zero, size: document.canvasSize))
+        ctx.restoreGState()
+        ctx.restoreGState()
+
+        guard let croppedCG = ctx.makeImage() else {
+            showStatus("영역 추출에 실패했습니다.")
+            return nil
+        }
+
+        let extractedImage = NSImage(cgImage: croppedCG, size: clippedRect.size)
+        return (extractedImage, croppedCG, clippedRect)
+    }
+
+    func copyActiveMarqueeToClipboard() {
+        guard let extracted = extractActiveMarquee() else { return }
+        let bitmapRep = NSBitmapImageRep(cgImage: extracted.cgImage)
+        if let pngData = bitmapRep.representation(using: .png, properties: [:]) {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setData(pngData, forType: .png)
+            copiedLayers.removeAll()
+            copiedLayersPasteboardChangeCount = nil
+            showStatus("마크 영역을 클립보드에 복사했습니다. (⌘V로 붙여넣기 가능)")
+        }
+    }
+
+    func pasteActiveMarqueeAsLayer() {
+        guard let extracted = extractActiveMarquee() else { return }
+        let bitmapRep = NSBitmapImageRep(cgImage: extracted.cgImage)
+        if let pngData = bitmapRep.representation(using: .png, properties: [:]) {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setData(pngData, forType: .png)
+            copiedLayers.removeAll()
+            copiedLayersPasteboardChangeCount = nil
+        }
+        let clippedRect = extracted.rect
+        let origin = preferredPasteOrigin(forSize: clippedRect.size)
+        let newFrame = CGRect(origin: origin, size: clippedRect.size)
+        let newLayer = CanvasLayer(
+            frame: newFrame,
+            content: .image(extracted.image, border: .none, shadow: .none)
+        )
+        clearMarqueeSelection()
+        addLayer(newLayer)
+        selectedTool = .select
+        selectedLayerIDs = [newLayer.id]
+        showStatus("마크 영역을 복사해 현재 화면에 붙여넣었습니다.")
+    }
+
+    func saveImageLayer(id: UUID) {
+        guard let layer = document.layers.first(where: { $0.id == id }),
+              case .image(let image, let border, let shadow) = layer.content else {
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = "개별 이미지 저장"
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.nameFieldStringValue = settings.generateFilename(ext: "png")
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let isJPG = url.pathExtension.lowercased() == "jpg" || url.pathExtension.lowercased() == "jpeg"
+        let pad = max(shadow.requiredPadding, border.isEnabled ? CGFloat(border.width) : 0)
+        let outSize = CGSize(
+            width: max(1, ceil(layer.frame.width + pad * 2)),
+            height: max(1, ceil(layer.frame.height + pad * 2))
+        )
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let ctx = CGContext(
+            data: nil,
+            width: Int(outSize.width),
+            height: Int(outSize.height),
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            showStatus("이미지 저장에 실패했습니다.")
+            return
+        }
+
+        if isJPG {
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(CGRect(origin: .zero, size: outSize))
+        } else {
+            ctx.clear(CGRect(origin: .zero, size: outSize))
+        }
+
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: outSize.height)
+        ctx.scaleBy(x: 1, y: -1)
+        let drawRect = CGRect(x: pad, y: pad, width: layer.frame.width, height: layer.frame.height)
+        CanvasRenderer.drawStyledImage(image, in: drawRect, border: border, shadow: shadow, cg: ctx)
+        ctx.restoreGState()
+
+        guard let cgOut = ctx.makeImage() else {
+            showStatus("이미지 저장에 실패했습니다.")
+            return
+        }
+        let rep = NSBitmapImageRep(cgImage: cgOut)
+        let data: Data?
+        if isJPG {
+            data = rep.representation(using: .jpeg, properties: [.compressionFactor: settings.model.jpgQuality])
+        } else {
+            data = rep.representation(using: .png, properties: [:])
+        }
+        guard let finalData = data else {
+            showStatus("이미지 인코딩에 실패했습니다.")
+            return
+        }
+        do {
+            try finalData.write(to: url, options: .atomic)
+            showStatus("개별 이미지 저장 완료: \(url.lastPathComponent)")
+        } catch {
+            showStatus("이미지 저장 실패: \(error.localizedDescription)")
         }
     }
 
@@ -1937,6 +2297,10 @@ final class EditorViewModel: ObservableObject {
             copySelectedSubjectsToClipboard()
             return
         }
+        if selectedTool == .marquee, hasActiveMarqueeSelection {
+            copyActiveMarqueeToClipboard()
+            return
+        }
         if !selectedLayerIDs.isEmpty {
             copiedLayers = document.layers.filter { selectedLayerIDs.contains($0.id) }
             // Also copy rendered canvas image to system clipboard (PNG preserving transparency)
@@ -1974,16 +2338,66 @@ final class EditorViewModel: ObservableObject {
         )
     }
 
+    private func preferredPasteOrigin(forSize size: CGSize, explicitTarget: CGPoint? = nil) -> CGPoint {
+        let canvasBounds = CGRect(origin: .zero, size: document.canvasSize)
+
+        let rawOrigin: CGPoint
+        if let explicitTarget {
+            rawOrigin = CGPoint(x: explicitTarget.x - size.width / 2, y: explicitTarget.y - size.height / 2)
+        } else if !selectedLayerIDs.isEmpty,
+                  let first = document.layers.first(where: { selectedLayerIDs.contains($0.id) }) {
+            let union = document.layers
+                .filter { selectedLayerIDs.contains($0.id) }
+                .dropFirst()
+                .reduce(first.frame) { $0.union($1.frame) }
+            // Slightly overlap top-right corner of the selected object(s)
+            let overlapX = min(24, max(8, size.width * 0.2))
+            let overlapY = min(24, max(8, size.height * 0.2))
+            rawOrigin = CGPoint(
+                x: union.maxX - overlapX,
+                y: union.minY - (size.height - overlapY)
+            )
+        } else if let vis = visibleDocumentRectProvider?() {
+            let effectiveVis = vis.intersection(canvasBounds)
+            let centerRect = (!effectiveVis.isNull && effectiveVis.width > 1 && effectiveVis.height > 1) ? effectiveVis : canvasBounds
+            rawOrigin = CGPoint(
+                x: centerRect.midX - size.width / 2,
+                y: centerRect.midY - size.height / 2
+            )
+        } else {
+            rawOrigin = CGPoint(
+                x: document.canvasSize.width / 2 - size.width / 2,
+                y: document.canvasSize.height / 2 - size.height / 2
+            )
+        }
+
+        let clampRect: CGRect
+        if explicitTarget == nil, let vis = visibleDocumentRectProvider?() {
+            let inter = vis.intersection(canvasBounds)
+            clampRect = (!inter.isNull && inter.width >= size.width && inter.height >= size.height) ? inter : canvasBounds
+        } else {
+            clampRect = canvasBounds
+        }
+
+        let maxX = max(clampRect.minX, clampRect.maxX - size.width)
+        let maxY = max(clampRect.minY, clampRect.maxY - size.height)
+        return CGPoint(
+            x: min(max(rawOrigin.x, clampRect.minX), maxX),
+            y: min(max(rawOrigin.y, clampRect.minY), maxY)
+        )
+    }
+
     func pasteAction(at targetPoint: CGPoint? = nil) {
         // Prefer pasting in-app copied layers if present and system clipboard hasn't changed externally
         if canPasteLayers {
             pushUndoSnapshot()
             let dx: CGFloat
             let dy: CGFloat
-            if let targetPoint, let first = copiedLayers.first {
+            if let first = copiedLayers.first {
                 let unionRect = copiedLayers.dropFirst().reduce(first.frame) { $0.union($1.frame) }
-                dx = targetPoint.x - unionRect.midX
-                dy = targetPoint.y - unionRect.midY
+                let desiredOrigin = preferredPasteOrigin(forSize: unionRect.size, explicitTarget: targetPoint)
+                dx = desiredOrigin.x - unionRect.minX
+                dy = desiredOrigin.y - unionRect.minY
             } else {
                 dx = 20
                 dy = 20
@@ -2026,15 +2440,7 @@ final class EditorViewModel: ObservableObject {
                 let targetW = min(image.size.width, baseW * 0.7)
                 let ratio = image.size.height / max(1, image.size.width)
                 let size = CGSize(width: max(40, targetW), height: max(40, targetW * ratio))
-                let origin: CGPoint
-                if let targetPoint {
-                    origin = CGPoint(x: targetPoint.x - size.width / 2, y: targetPoint.y - size.height / 2)
-                } else {
-                    origin = CGPoint(
-                        x: document.canvasSize.width / 2 - size.width / 2,
-                        y: document.canvasSize.height / 2 - size.height / 2
-                    )
-                }
+                let origin = preferredPasteOrigin(forSize: size, explicitTarget: targetPoint)
                 let layer = CanvasLayer(
                     frame: CGRect(origin: origin, size: size),
                     content: .image(image, border: .none, shadow: .none)

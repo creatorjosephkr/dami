@@ -126,6 +126,12 @@ struct StampPanelView: View {
         case .copy: return "doc.on.doc.fill"
         case .thumbsUp: return "hand.thumbsup.fill"
         case .thumbsDown: return "hand.thumbsdown.fill"
+        case .plus: return "plus.circle.fill"
+        case .minus: return "minus.circle.fill"
+        case .multiply: return "multiply.circle.fill"
+        case .divide: return "divide.circle.fill"
+        case .plusMinus: return "plusminus.circle.fill"
+        case .equal: return "equal.circle.fill"
         }
     }
 }

@@ -30,6 +30,18 @@ struct CanvasEditorView: NSViewRepresentable {
         let canvasView = EditorCanvasNSView(viewModel: viewModel)
         scrollView.documentView = canvasView
         context.coordinator.canvasView = canvasView
+        viewModel.visibleDocumentRectProvider = { [weak canvasView] in
+            guard let canvasView else { return nil }
+            let visible = canvasView.visibleRect
+            let z = max(0.05, canvasView.effectiveZoom)
+            guard visible.width > 1, visible.height > 1 else { return nil }
+            return CGRect(
+                x: visible.minX / z,
+                y: visible.minY / z,
+                width: visible.width / z,
+                height: visible.height / z
+            )
+        }
         viewModel.activeCanvasCaptureContextProvider = { [weak canvasView, weak scrollView] in
             guard let canvasView,
                   let window = canvasView.window,
@@ -74,6 +86,11 @@ struct CanvasEditorView: NSViewRepresentable {
             vs.needsDisplay = true
         }
         _ = viewModel.curvedArrowEditMode
+        _ = viewModel.activeMarqueeRect
+        _ = viewModel.activeMarqueeFreehandPoints
+        _ = viewModel.activeMarqueeMode
+        _ = viewModel.activeMarqueeCornerRadiusEnabled
+        _ = viewModel.activeMarqueeCornerRadius
         _ = (viewModel.cropTop, viewModel.cropBottom, viewModel.cropLeft, viewModel.cropRight)
         let bgMode = settings.model.canvasBackground
         if let clipView = scrollView.contentView as? CenteredClipView,
@@ -150,6 +167,11 @@ final class EditorCanvasNSView: NSView {
     private var isOptionDragDuplicate = false
     private var isCreatingLayer = false
     private var isMarqueeSelecting = false
+    private enum MarqueeToolHandle {
+        case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left, move
+    }
+    private var activeMarqueeToolHandle: MarqueeToolHandle?
+    private var initialMarqueeRect: CGRect?
     private var isPanning = false
     private var isSpacePressed = false
     private var pushedOpenHandCursor = false
@@ -318,15 +340,84 @@ final class EditorCanvasNSView: NSView {
         )
         rendered.draw(in: CGRect(origin: .zero, size: docSize))
 
-        // Show subtle canvas boundary outline when canvas is expanded (editor-only, not exported)
-        if viewModel.document.canvasExpansion.isExpanded {
+        // Show subtle canvas boundary outline when canvas is expanded or on transparent background (editor-only, not exported)
+        if viewModel.document.canvasExpansion.isExpanded || viewModel.settings.model.canvasBackground == .darkTransparent {
             cg.saveGState()
             let inset = 0.5 / zoom
             let borderRect = CGRect(origin: .zero, size: docSize).insetBy(dx: inset, dy: inset)
-            cg.setStrokeColor(NSColor.systemGray.withAlphaComponent(0.55).cgColor)
+            if viewModel.settings.model.canvasBackground == .darkTransparent {
+                cg.setStrokeColor(NSColor.black.withAlphaComponent(0.45).cgColor)
+                cg.setLineWidth(2.0 / zoom)
+                cg.stroke(borderRect)
+                cg.setStrokeColor(NSColor.white.withAlphaComponent(0.75).cgColor)
+            } else {
+                cg.setStrokeColor(NSColor.systemGray.withAlphaComponent(0.55).cgColor)
+            }
             cg.setLineWidth(1.0 / zoom)
-            cg.setLineDash(phase: 0, lengths: [5 / zoom, 4 / zoom])
+            cg.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
             cg.stroke(borderRect)
+            cg.restoreGState()
+        }
+
+        // Draw live active marquee selection overlay (when user has defined a marquee region)
+        if viewModel.selectedTool == .marquee && viewModel.hasActiveMarqueeSelection {
+            cg.saveGState()
+            let strokeW = 1.6 / zoom
+            if let pts = viewModel.activeMarqueeFreehandPoints, pts.count >= 3 {
+                let path = CGMutablePath()
+                path.move(to: pts[0])
+                for pt in pts.dropFirst() {
+                    path.addLine(to: pt)
+                }
+                path.closeSubpath()
+                cg.addPath(path)
+                cg.setFillColor(NSColor.systemBlue.withAlphaComponent(0.12).cgColor)
+                cg.fillPath()
+                cg.addPath(path)
+                cg.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+                cg.setLineWidth(strokeW + 1.0 / zoom)
+                cg.strokePath()
+                cg.addPath(path)
+                cg.setStrokeColor(NSColor.systemBlue.cgColor)
+                cg.setLineWidth(strokeW)
+                cg.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
+                cg.strokePath()
+            } else if let r = viewModel.activeMarqueeRect {
+                let path: CGPath
+                if viewModel.activeMarqueeMode == .ellipse {
+                    path = CGPath(ellipseIn: r, transform: nil)
+                } else if viewModel.activeMarqueeMode == .rectangle && viewModel.activeMarqueeCornerRadiusEnabled && viewModel.activeMarqueeCornerRadius > 0 {
+                    let maxR = min(r.width, r.height) / 2.0
+                    let cr = min(CGFloat(viewModel.activeMarqueeCornerRadius), maxR)
+                    path = CGPath(roundedRect: r, cornerWidth: cr, cornerHeight: cr, transform: nil)
+                } else {
+                    path = CGPath(rect: r, transform: nil)
+                }
+                cg.addPath(path)
+                cg.setFillColor(NSColor.systemBlue.withAlphaComponent(0.12).cgColor)
+                cg.fillPath()
+                cg.addPath(path)
+                cg.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+                cg.setLineWidth(strokeW + 1.0 / zoom)
+                cg.strokePath()
+                cg.addPath(path)
+                cg.setStrokeColor(NSColor.systemBlue.cgColor)
+                cg.setLineWidth(strokeW)
+                cg.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
+                cg.strokePath()
+
+                // Draw 8 interactive resize handles directly on the marquee outline
+                let hs = 8.0 / zoom
+                cg.setLineDash(phase: 0, lengths: [])
+                for (_, pt) in marqueeHandlePoints(for: r) {
+                    let hRect = CGRect(x: pt.x - hs / 2, y: pt.y - hs / 2, width: hs, height: hs)
+                    cg.setFillColor(NSColor.white.cgColor)
+                    cg.fill(hRect)
+                    cg.setStrokeColor(NSColor.systemBlue.cgColor)
+                    cg.setLineWidth(1.5 / zoom)
+                    cg.stroke(hRect)
+                }
+            }
             cg.restoreGState()
         }
 
@@ -380,11 +471,17 @@ final class EditorCanvasNSView: NSView {
                 cg.setStrokeColor(NSColor.systemBlue.cgColor)
                 cg.setLineWidth(1.5 / zoom)
                 cg.setLineDash(phase: 0, lengths: [4, 4])
-                if tool == .mosaic && viewModel.activeMosaicSelectionMode == .ellipse {
+                if (tool == .mosaic && viewModel.activeMosaicSelectionMode == .ellipse) || (tool == .marquee && viewModel.activeMarqueeMode == .ellipse) {
                     cg.strokeEllipse(in: previewRect)
                 } else if tool == .mosaic && viewModel.activeMosaicSelectionMode == .rectangle && viewModel.activeMosaicCornerRadiusEnabled && viewModel.activeMosaicCornerRadius > 0 {
                     let maxR = min(previewRect.width, previewRect.height) / 2.0
                     let r = min(CGFloat(viewModel.activeMosaicCornerRadius), maxR)
+                    let path = CGPath(roundedRect: previewRect, cornerWidth: r, cornerHeight: r, transform: nil)
+                    cg.addPath(path)
+                    cg.strokePath()
+                } else if tool == .marquee && viewModel.activeMarqueeMode == .rectangle && viewModel.activeMarqueeCornerRadiusEnabled && viewModel.activeMarqueeCornerRadius > 0 {
+                    let maxR = min(previewRect.width, previewRect.height) / 2.0
+                    let r = min(CGFloat(viewModel.activeMarqueeCornerRadius), maxR)
                     let path = CGPath(roundedRect: previewRect, cornerWidth: r, cornerHeight: r, transform: nil)
                     cg.addPath(path)
                     cg.strokePath()
@@ -595,6 +692,32 @@ final class EditorCanvasNSView: NSView {
                 }
             }
         }
+    }
+
+    private func marqueeHandlePoints(for r: CGRect) -> [(MarqueeToolHandle, CGPoint)] {
+        [
+            (.topLeft, CGPoint(x: r.minX, y: r.minY)),
+            (.top, CGPoint(x: r.midX, y: r.minY)),
+            (.topRight, CGPoint(x: r.maxX, y: r.minY)),
+            (.right, CGPoint(x: r.maxX, y: r.midY)),
+            (.bottomRight, CGPoint(x: r.maxX, y: r.maxY)),
+            (.bottom, CGPoint(x: r.midX, y: r.maxY)),
+            (.bottomLeft, CGPoint(x: r.minX, y: r.maxY)),
+            (.left, CGPoint(x: r.minX, y: r.midY))
+        ]
+    }
+
+    private func hitTestMarqueeHandle(at pt: CGPoint, in r: CGRect) -> MarqueeToolHandle? {
+        let tol = 10.0 / zoom
+        for (handle, hPt) in marqueeHandlePoints(for: r) {
+            if hypot(pt.x - hPt.x, pt.y - hPt.y) <= tol {
+                return handle
+            }
+        }
+        if r.contains(pt) {
+            return .move
+        }
+        return nil
     }
 
     private func handleRects(for frame: CGRect) -> [ResizeHandle: CGRect] {
@@ -1875,6 +1998,35 @@ final class EditorCanvasNSView: NSView {
             return
         }
 
+        if tool == .marquee {
+            if viewModel.activeMarqueeMode == .freehand {
+                selectedAnchorIndex = nil
+                viewModel.selectedLayerIDs.removeAll()
+                isFreehandLassoDrawing = true
+                draftFreehandLassoPoints = [pt]
+                needsDisplay = true
+                return
+            } else {
+                if viewModel.activeMarqueeFreehandPoints == nil,
+                   let existing = viewModel.activeMarqueeRect,
+                   let hitHandle = hitTestMarqueeHandle(at: pt, in: existing) {
+                    activeMarqueeToolHandle = hitHandle
+                    initialMarqueeRect = existing
+                    dragStart = pt
+                    dragCurrent = pt
+                    needsDisplay = true
+                    return
+                }
+                selectedAnchorIndex = nil
+                viewModel.selectedLayerIDs.removeAll()
+                isCreatingLayer = true
+                dragStart = pt
+                dragCurrent = pt
+                needsDisplay = true
+                return
+            }
+        }
+
         if tool == .mosaic {
             switch viewModel.activeMosaicSelectionMode {
             case .polygonalLasso:
@@ -2252,6 +2404,49 @@ final class EditorCanvasNSView: NSView {
         dragCurrent = current
         let dx = current.x - start.x
         let dy = current.y - start.y
+
+        if let mHandle = activeMarqueeToolHandle, let initRect = initialMarqueeRect {
+            let canvasBounds = CGRect(origin: .zero, size: viewModel.document.canvasSize)
+            var minX = initRect.minX
+            var minY = initRect.minY
+            var maxX = initRect.maxX
+            var maxY = initRect.maxY
+            let minSize: CGFloat = 4
+
+            switch mHandle {
+            case .move:
+                let clampedDx = max(-initRect.minX, min(dx, canvasBounds.maxX - initRect.maxX))
+                let clampedDy = max(-initRect.minY, min(dy, canvasBounds.maxY - initRect.maxY))
+                minX += clampedDx
+                maxX += clampedDx
+                minY += clampedDy
+                maxY += clampedDy
+            case .topLeft:
+                minX = min(maxX - minSize, max(0, initRect.minX + dx))
+                minY = min(maxY - minSize, max(0, initRect.minY + dy))
+            case .top:
+                minY = min(maxY - minSize, max(0, initRect.minY + dy))
+            case .topRight:
+                maxX = max(minX + minSize, min(canvasBounds.maxX, initRect.maxX + dx))
+                minY = min(maxY - minSize, max(0, initRect.minY + dy))
+            case .right:
+                maxX = max(minX + minSize, min(canvasBounds.maxX, initRect.maxX + dx))
+            case .bottomRight:
+                maxX = max(minX + minSize, min(canvasBounds.maxX, initRect.maxX + dx))
+                maxY = max(minY + minSize, min(canvasBounds.maxY, initRect.maxY + dy))
+            case .bottom:
+                maxY = max(minY + minSize, min(canvasBounds.maxY, initRect.maxY + dy))
+            case .bottomLeft:
+                minX = min(maxX - minSize, max(0, initRect.minX + dx))
+                maxY = max(minY + minSize, min(canvasBounds.maxY, initRect.maxY + dy))
+            case .left:
+                minX = min(maxX - minSize, max(0, initRect.minX + dx))
+            }
+
+            viewModel.activeMarqueeRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            needsDisplay = true
+            return
+        }
 
         if let edge = activeExpandEdge, let startScreen = expandDragStartScreen {
             let nowScreen = NSEvent.mouseLocation
@@ -2738,6 +2933,8 @@ final class EditorCanvasNSView: NSView {
             isOptionDragDuplicate = false
             isCreatingLayer = false
             isMarqueeSelecting = false
+            activeMarqueeToolHandle = nil
+            initialMarqueeRect = nil
             needsDisplay = true
         }
 
@@ -2792,6 +2989,9 @@ final class EditorCanvasNSView: NSView {
                 let props = viewModel.defaultShapeProperties(for: shapeKind)
                 let layer = CanvasLayer(frame: rect, content: .shape(props))
                 viewModel.addLayer(layer)
+            } else if tool == .marquee {
+                guard rect.width > 6 && rect.height > 6 else { return }
+                viewModel.setMarqueeSelection(rect: rect, freehandPoints: nil)
             } else if tool == .mosaic {
                 guard rect.width > 8 && rect.height > 8 else { return }
                 let props = MosaicProperties(
@@ -2938,8 +3138,53 @@ final class EditorCanvasNSView: NSView {
 
     // MARK: - Context Menu (Arrange / Duplicate / Delete)
 
+    @objc private func ctxCopyMarquee() {
+        viewModel.copyActiveMarqueeToClipboard()
+    }
+
+    @objc private func ctxDuplicateMarquee() {
+        viewModel.pasteActiveMarqueeAsLayer()
+        needsDisplay = true
+    }
+
+    @objc private func ctxClearMarquee() {
+        viewModel.clearMarqueeSelection()
+        needsDisplay = true
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let pt = docPoint(from: event)
+        if viewModel.selectedTool == .marquee && viewModel.hasActiveMarqueeSelection {
+            let isInsideMarquee: Bool
+            if let pts = viewModel.activeMarqueeFreehandPoints, pts.count >= 3 {
+                isInsideMarquee = pointInPolygon(pt, polygon: pts)
+            } else if let r = viewModel.activeMarqueeRect {
+                isInsideMarquee = r.contains(pt)
+            } else {
+                isInsideMarquee = false
+            }
+            if isInsideMarquee {
+                let marqueeMenu = NSMenu()
+                let copyItem = NSMenuItem(title: "복사하기", action: #selector(ctxCopyMarquee), keyEquivalent: "c")
+                copyItem.keyEquivalentModifierMask = .command
+                copyItem.target = self
+                marqueeMenu.addItem(copyItem)
+
+                let duplicateItem = NSMenuItem(title: "복제하기", action: #selector(ctxDuplicateMarquee), keyEquivalent: "j")
+                duplicateItem.keyEquivalentModifierMask = .command
+                duplicateItem.target = self
+                marqueeMenu.addItem(duplicateItem)
+
+                marqueeMenu.addItem(.separator())
+
+                let clearItem = NSMenuItem(title: "영역 선택 해제", action: #selector(ctxClearMarquee), keyEquivalent: "\u{1b}")
+                clearItem.keyEquivalentModifierMask = []
+                clearItem.target = self
+                marqueeMenu.addItem(clearItem)
+                return marqueeMenu
+            }
+        }
+
         if let hit = hitTestLayer(at: pt) {
             if !viewModel.selectedLayerIDs.contains(hit.id) {
                 viewModel.selectedLayerIDs = viewModel.expandedSelectionIDs(for: hit.id)
@@ -3154,6 +3399,11 @@ final class EditorCanvasNSView: NSView {
         }
         let simplified = simplifyClosedLassoPolygon(raw)
         guard simplified.count >= 3 else {
+            needsDisplay = true
+            return
+        }
+        if viewModel.selectedTool == .marquee {
+            viewModel.setMarqueeSelection(rect: nil, freehandPoints: simplified)
             needsDisplay = true
             return
         }
@@ -3476,9 +3726,22 @@ final class EditorCanvasNSView: NSView {
                 return
             }
         }
-        if viewModel.selectedTool == .mosaic && isFreehandLassoDrawing && event.keyCode == 53 {
+        if (viewModel.selectedTool == .mosaic || viewModel.selectedTool == .marquee) && isFreehandLassoDrawing && event.keyCode == 53 {
             cancelDraftLasso()
             return
+        }
+        if viewModel.selectedTool == .marquee && viewModel.hasActiveMarqueeSelection {
+            if event.keyCode == 53 {
+                viewModel.clearMarqueeSelection()
+                needsDisplay = true
+                return
+            }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags == .command && (event.charactersIgnoringModifiers?.lowercased() == "j" || event.keyCode == 38) {
+                viewModel.pasteActiveMarqueeAsLayer()
+                needsDisplay = true
+                return
+            }
         }
         if viewModel.selectedTool == .polyline && !draftPolylinePoints.isEmpty {
             if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter

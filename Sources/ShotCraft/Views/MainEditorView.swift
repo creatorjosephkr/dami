@@ -317,6 +317,9 @@ struct MainEditorView: View {
         .sheet(isPresented: $viewModel.showResizeSheet) {
             ImageResizeSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.showNewCanvasSheet) {
+            NewCanvasSheetView(viewModel: viewModel)
+        }
         .sheet(isPresented: $showSponsorSheet) {
             SponsorSheetView()
         }
@@ -366,6 +369,21 @@ struct MainEditorView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+
+            Button {
+                viewModel.importImageLayer(append: true)
+            } label: {
+                Label("이미지 가져오기", systemImage: "photo.badge.plus")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .frame(height: 32)
+                    .background(theme.buttonBackground)
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("현재 화면에 이미지 파일을 불러와 레이어로 올립니다 (⇧⌘I)")
 
             Divider().frame(height: 18)
 

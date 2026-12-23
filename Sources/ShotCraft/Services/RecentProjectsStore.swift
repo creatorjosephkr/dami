@@ -35,7 +35,7 @@ struct RecentProjectEntry: Codable, Identifiable, Equatable {
 @MainActor
 final class RecentProjectsStore: ObservableObject {
     static let shared = RecentProjectsStore()
-    static let maxCount = 5
+    static let maxCount = 10 // Dropdown menu display limit; full store is unlimited
 
     @Published private(set) var items: [RecentProjectEntry] = []
 
@@ -59,7 +59,7 @@ final class RecentProjectsStore: ObservableObject {
             items = []
             return
         }
-        items = Array(decoded.prefix(Self.maxCount))
+        items = decoded
     }
 
     private func save() {
@@ -102,14 +102,6 @@ final class RecentProjectsStore: ObservableObject {
 
         var updated = items.filter { $0.path != standardizedPath }
         updated.insert(entry, at: 0)
-
-        if updated.count > Self.maxCount {
-            let evicted = updated.suffix(from: Self.maxCount)
-            for old in evicted {
-                deleteThumbnail(named: old.thumbnailFilename)
-            }
-            updated = Array(updated.prefix(Self.maxCount))
-        }
 
         items = updated
         save()

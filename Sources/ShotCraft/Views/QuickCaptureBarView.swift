@@ -154,6 +154,17 @@ struct QuickCaptureBarView: View {
                     }
 
                     barButton(
+                        title: "빈 캔버스",
+                        systemImage: "doc.badge.plus",
+                        tooltip: "새 빈 캔버스 만들기 (⌘N)",
+                        tooltipID: "newCanvas"
+                    ) {
+                        FloatingBarTooltipController.shared.hideAll()
+                        onOpenEditorBind()
+                        viewModel.requestNewCanvas()
+                    }
+
+                    barButton(
                         title: "프로젝트 열기",
                         systemImage: "folder",
                         tooltip: "저장된 프로젝트(.dami) 열기",
