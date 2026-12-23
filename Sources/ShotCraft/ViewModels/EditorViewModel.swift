@@ -979,6 +979,26 @@ final class EditorViewModel: ObservableObject {
         mutate(&document.layers[idx])
     }
 
+    func setBaseShadow(_ shadow: ShadowStyle) {
+        let oldPad = document.totalPadding
+        document.baseShadow = shadow
+        let newPad = document.totalPadding
+        let delta = newPad - oldPad
+        if abs(delta) > 0.001 {
+            shiftAllLayers(dx: delta, dy: delta)
+        }
+    }
+
+    func setBaseBorder(_ border: BorderStyle) {
+        let oldPad = document.totalPadding
+        document.baseBorder = border
+        let newPad = document.totalPadding
+        let delta = newPad - oldPad
+        if abs(delta) > 0.001 {
+            shiftAllLayers(dx: delta, dy: delta)
+        }
+    }
+
     func updateSelectedLayers(_ mutate: (inout CanvasLayer) -> Void) {
         guard !selectedLayerIDs.isEmpty else { return }
         var updated = document.layers

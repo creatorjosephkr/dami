@@ -458,6 +458,7 @@ enum CanvasRenderer {
             drawFlippedImage(image, in: rect, cg: cg)
             cg.endTransparencyLayer()
             cg.restoreGState()
+            cg.beginPath()
         }
 
         // Draw crisp clipped image

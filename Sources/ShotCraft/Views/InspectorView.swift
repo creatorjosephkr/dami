@@ -1160,13 +1160,11 @@ struct InspectorView: View {
             Divider()
 
             shadowEditor("창 그림자 (투명도 유지)", shadow: viewModel.document.baseShadow) { s in
-                viewModel.document.baseShadow = s
-                settings.model.defaultWindowShadow = s
+                viewModel.setBaseShadow(s)
             }
             Divider()
             borderEditor("캡처 테두리 & 모서리 라운드", border: viewModel.document.baseBorder) { b in
-                viewModel.document.baseBorder = b
-                settings.model.defaultRegionBorder = b
+                viewModel.setBaseBorder(b)
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
