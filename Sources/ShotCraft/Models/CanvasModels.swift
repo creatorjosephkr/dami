@@ -416,6 +416,24 @@ enum ArrowStartStyle: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum PolylineArrowPosition: String, Codable, CaseIterable, Identifiable {
+    case none
+    case start
+    case end
+    case both
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .none: return "없음"
+        case .start: return "시작"
+        case .end: return "끝"
+        case .both: return "양끝"
+        }
+    }
+}
+
 enum ArrowEndStyle: String, Codable, CaseIterable, Identifiable {
     case triangle
     case open
@@ -900,6 +918,8 @@ struct ShapeProperties: Codable, Equatable {
     var isDashed: Bool
     var arrowStartStyle: ArrowStartStyle
     var arrowEndStyle: ArrowEndStyle
+    var polylineArrowPosition: PolylineArrowPosition
+    var polylineArrowStyle: ArrowEndStyle
     var shadow: ShadowStyle
 
     init(
@@ -913,6 +933,8 @@ struct ShapeProperties: Codable, Equatable {
         isDashed: Bool,
         arrowStartStyle: ArrowStartStyle,
         arrowEndStyle: ArrowEndStyle,
+        polylineArrowPosition: PolylineArrowPosition = .none,
+        polylineArrowStyle: ArrowEndStyle = .triangle,
         shadow: ShadowStyle
     ) {
         self.kind = kind
@@ -925,13 +947,15 @@ struct ShapeProperties: Codable, Equatable {
         self.isDashed = isDashed
         self.arrowStartStyle = arrowStartStyle
         self.arrowEndStyle = arrowEndStyle
+        self.polylineArrowPosition = polylineArrowPosition
+        self.polylineArrowStyle = polylineArrowStyle
         self.shadow = shadow
     }
 
     enum CodingKeys: String, CodingKey {
         case kind, fillEnabled, fillColor, fillOpacity
         case strokeColor, strokeWidth, cornerRadius, isDashed
-        case arrowStartStyle, arrowEndStyle, shadow
+        case arrowStartStyle, arrowEndStyle, polylineArrowPosition, polylineArrowStyle, shadow
     }
 
     init(from decoder: Decoder) throws {
@@ -947,6 +971,8 @@ struct ShapeProperties: Codable, Equatable {
         self.arrowStartStyle = try c.decodeIfPresent(ArrowStartStyle.self, forKey: .arrowStartStyle) ?? .round
         self.arrowEndStyle = try c.decodeIfPresent(ArrowEndStyle.self, forKey: .arrowEndStyle)
             ?? ((kind == .arrow || kind == .curvedArrow) ? .triangle : .none)
+        self.polylineArrowPosition = try c.decodeIfPresent(PolylineArrowPosition.self, forKey: .polylineArrowPosition) ?? .none
+        self.polylineArrowStyle = try c.decodeIfPresent(ArrowEndStyle.self, forKey: .polylineArrowStyle) ?? .triangle
         self.shadow = try c.decodeIfPresent(ShadowStyle.self, forKey: .shadow) ?? .none
     }
 

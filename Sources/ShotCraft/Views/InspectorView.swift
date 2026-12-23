@@ -162,8 +162,9 @@ struct InspectorView: View {
     }
 
     private func shapeInspector(id: UUID, props: ShapeProperties) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("도형 속성")
+        let sameCount = selectedMatchingCount(for: id)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(sameCount > 1 ? "도형 속성 (\(sameCount)개 일괄 적용)" : "도형 속성")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
 
@@ -198,6 +199,27 @@ struct InspectorView: View {
                 }
             }
             if props.kind == .polyline {
+                Picker("화살표 위치", selection: Binding(
+                    get: { props.polylineArrowPosition },
+                    set: { v in updateShape(id: id) { $0.polylineArrowPosition = v } }
+                )) {
+                    ForEach(PolylineArrowPosition.allCases) { pos in
+                        Text(pos.displayName).tag(pos)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if props.polylineArrowPosition != .none {
+                    Picker("화살표 모양", selection: Binding(
+                        get: { props.polylineArrowStyle == .none ? .triangle : props.polylineArrowStyle },
+                        set: { v in updateShape(id: id) { $0.polylineArrowStyle = v } }
+                    )) {
+                        ForEach(ArrowEndStyle.allCases.filter { $0 != .none }) { st in
+                            Text(st.displayName).tag(st)
+                        }
+                    }
+                }
+
                 Text("⌘ 누른 채 클릭: 앵커 추가 · ⌘ 떼기: 완료\n앵커 드래그: 위치 이동 (⇧ 수평/수직/45°)")
                     .font(.caption2)
                     .foregroundColor(.secondary)
@@ -233,8 +255,9 @@ struct InspectorView: View {
     }
 
     private func textInspector(id: UUID, props: TextProperties) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("텍스트 속성")
+        let sameCount = selectedMatchingCount(for: id)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(sameCount > 1 ? "텍스트 속성 (\(sameCount)개 일괄 적용)" : "텍스트 속성")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
 
@@ -1382,38 +1405,92 @@ struct InspectorView: View {
 
     // MARK: - Mutators
 
+    private func selectedMatchingCount(for primaryID: UUID) -> Int {
+        let selected = viewModel.document.layers.filter { viewModel.selectedLayerIDs.contains($0.id) }
+        guard let primary = selected.first(where: { $0.id == primaryID }) else { return 1 }
+        return selected.filter { isSameLayerCategory($0.content, primary.content) }.count
+    }
+
+    private func isSameLayerCategory(_ a: LayerContent, _ b: LayerContent) -> Bool {
+        switch (a, b) {
+        case (.shape, .shape), (.text, .text), (.stamp, .stamp),
+             (.customIcon, .customIcon), (.mosaic, .mosaic), (.image, .image):
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func targetLayerIDsForBulkEdit(primaryID: UUID) -> [UUID] {
+        if viewModel.selectedLayerIDs.count > 1, viewModel.selectedLayerIDs.contains(primaryID) {
+            return Array(viewModel.selectedLayerIDs)
+        }
+        return [primaryID]
+    }
+
     private func updateShape(id: UUID, _ mutate: (inout ShapeProperties) -> Void) {
-        viewModel.updateLayer(id: id) { layer in
-            if case .shape(var p) = layer.content {
-                mutate(&p)
-                layer.content = .shape(p)
-                viewModel.recordShapeDefaults(from: p)
+        let targetIDs = targetLayerIDsForBulkEdit(primaryID: id)
+        viewModel.pushUndoSnapshot()
+        for targetID in targetIDs {
+            viewModel.updateLayer(id: targetID) { layer in
+                if case .shape(var p) = layer.content {
+                    mutate(&p)
+                    layer.content = .shape(p)
+                    if targetID == id {
+                        viewModel.recordShapeDefaults(from: p)
+                    }
+                }
             }
         }
     }
     private func updateText(id: UUID, _ mutate: (inout TextProperties) -> Void) {
-        viewModel.updateLayer(id: id) { layer in
-            if case .text(var p) = layer.content {
-                mutate(&p)
-                layer.content = .text(p)
-                let center = CGPoint(x: layer.frame.midX, y: layer.frame.midY)
-                layer.frame = CanvasRenderer.idealTextFrame(for: p, centeredAt: center)
+        let targetIDs = targetLayerIDsForBulkEdit(primaryID: id)
+        viewModel.pushUndoSnapshot()
+        for targetID in targetIDs {
+            viewModel.updateLayer(id: targetID) { layer in
+                if case .text(var p) = layer.content {
+                    mutate(&p)
+                    layer.content = .text(p)
+                    let center = CGPoint(x: layer.frame.midX, y: layer.frame.midY)
+                    layer.frame = CanvasRenderer.idealTextFrame(for: p, centeredAt: center)
+                }
             }
         }
     }
     private func updateStamp(id: UUID, _ mutate: (inout StampProperties) -> Void) {
-        viewModel.updateLayer(id: id) { layer in
-            if case .stamp(var p) = layer.content { mutate(&p); layer.content = .stamp(p) }
+        let targetIDs = targetLayerIDsForBulkEdit(primaryID: id)
+        viewModel.pushUndoSnapshot()
+        for targetID in targetIDs {
+            viewModel.updateLayer(id: targetID) { layer in
+                if case .stamp(var p) = layer.content {
+                    mutate(&p)
+                    layer.content = .stamp(p)
+                }
+            }
         }
     }
     private func updateCustomIcon(id: UUID, _ mutate: (inout CustomIconProperties) -> Void) {
-        viewModel.updateLayer(id: id) { layer in
-            if case .customIcon(var p) = layer.content { mutate(&p); layer.content = .customIcon(p) }
+        let targetIDs = targetLayerIDsForBulkEdit(primaryID: id)
+        viewModel.pushUndoSnapshot()
+        for targetID in targetIDs {
+            viewModel.updateLayer(id: targetID) { layer in
+                if case .customIcon(var p) = layer.content {
+                    mutate(&p)
+                    layer.content = .customIcon(p)
+                }
+            }
         }
     }
     private func updateMosaic(id: UUID, _ mutate: (inout MosaicProperties) -> Void) {
-        viewModel.updateLayer(id: id) { layer in
-            if case .mosaic(var p) = layer.content { mutate(&p); layer.content = .mosaic(p) }
+        let targetIDs = targetLayerIDsForBulkEdit(primaryID: id)
+        viewModel.pushUndoSnapshot()
+        for targetID in targetIDs {
+            viewModel.updateLayer(id: targetID) { layer in
+                if case .mosaic(var p) = layer.content {
+                    mutate(&p)
+                    layer.content = .mosaic(p)
+                }
+            }
         }
     }
 

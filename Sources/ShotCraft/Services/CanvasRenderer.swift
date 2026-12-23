@@ -623,9 +623,34 @@ enum CanvasRenderer {
             }
 
         case .polyline:
-            guard let pts = layer.controlPoints, pts.count >= 2 else { break }
+            guard var pts = layer.controlPoints, pts.count >= 2 else { break }
             let lineWidth = CGFloat(max(1, props.strokeWidth))
-            cg.setLineCap(props.arrowStartStyle == .round ? .round : .butt)
+            let arrowPos = props.polylineArrowPosition
+            let arrowStyle = props.polylineArrowStyle
+            let hasStartArrow = (arrowPos == .start || arrowPos == .both) && arrowStyle != .none
+            let hasEndArrow = (arrowPos == .end || arrowPos == .both) && arrowStyle != .none
+            let headLength = max(14, lineWidth * 3.2)
+            let trimAmount = arrowShaftTrim(endStyle: arrowStyle, headLength: headLength, lineWidth: lineWidth)
+
+            let rawStart = pts[0]
+            let rawEnd = pts[pts.count - 1]
+            let startAngle = atan2(rawStart.y - pts[1].y, rawStart.x - pts[1].x)
+            let endAngle = atan2(rawEnd.y - pts[pts.count - 2].y, rawEnd.x - pts[pts.count - 2].x)
+
+            if hasStartArrow {
+                let segLen = hypot(pts[1].x - rawStart.x, pts[1].y - rawStart.y)
+                let trim = min(trimAmount, segLen * 0.85)
+                pts[0] = CGPoint(x: rawStart.x - cos(startAngle) * trim, y: rawStart.y - sin(startAngle) * trim)
+            }
+            if hasEndArrow {
+                let lastIdx = pts.count - 1
+                let segLen = hypot(rawEnd.x - pts[lastIdx - 1].x, rawEnd.y - pts[lastIdx - 1].y)
+                let trim = min(trimAmount, segLen * 0.85)
+                pts[lastIdx] = CGPoint(x: rawEnd.x - cos(endAngle) * trim, y: rawEnd.y - sin(endAngle) * trim)
+            }
+
+            let useButtCap = hasStartArrow || hasEndArrow || props.arrowStartStyle != .round
+            cg.setLineCap(useButtCap ? .butt : .round)
             cg.setLineJoin(.round)
             cg.setStrokeColor(effectiveStrokeCG)
             cg.setLineWidth(lineWidth)
@@ -634,9 +659,15 @@ enum CanvasRenderer {
                 cg.addLine(to: pts[i])
             }
             cg.strokePath()
-            if props.arrowStartStyle == .dot, let first = pts.first {
-                cg.setLineDash(phase: 0, lengths: [])
-                drawStartDot(at: first, lineWidth: lineWidth, color: effectiveStrokeCG, cg: cg)
+
+            cg.setLineDash(phase: 0, lengths: [])
+            if hasStartArrow {
+                drawArrowEnd(style: arrowStyle, tip: rawStart, angle: startAngle, headLength: headLength, lineWidth: lineWidth, color: effectiveStrokeCG, cg: cg)
+            } else if props.arrowStartStyle == .dot {
+                drawStartDot(at: rawStart, lineWidth: lineWidth, color: effectiveStrokeCG, cg: cg)
+            }
+            if hasEndArrow {
+                drawArrowEnd(style: arrowStyle, tip: rawEnd, angle: endAngle, headLength: headLength, lineWidth: lineWidth, color: effectiveStrokeCG, cg: cg)
             }
 
         case .arrow:
