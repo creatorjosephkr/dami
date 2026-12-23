@@ -696,7 +696,76 @@ struct TextProperties: Codable, Equatable {
     var backgroundBorderColor: CodableColor
     var backgroundBorderWidth: Double
     var backgroundBorderOpacity: Double
+    var backgroundShadow: ShadowStyle
     var shadow: ShadowStyle
+
+    init(
+        text: String,
+        fontName: String,
+        fontSize: Double,
+        isBold: Bool,
+        isItalic: Bool,
+        alignment: TextHorizontalAlignment,
+        textColor: CodableColor,
+        strokeEnabled: Bool,
+        strokeColor: CodableColor,
+        strokeWidth: Double,
+        backgroundEnabled: Bool,
+        backgroundColor: CodableColor,
+        backgroundCornerRadius: Double,
+        backgroundPadding: Double,
+        backgroundBorderEnabled: Bool,
+        backgroundBorderColor: CodableColor,
+        backgroundBorderWidth: Double,
+        backgroundBorderOpacity: Double,
+        backgroundShadow: ShadowStyle = .none,
+        shadow: ShadowStyle
+    ) {
+        self.text = text
+        self.fontName = fontName
+        self.fontSize = fontSize
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.alignment = alignment
+        self.textColor = textColor
+        self.strokeEnabled = strokeEnabled
+        self.strokeColor = strokeColor
+        self.strokeWidth = strokeWidth
+        self.backgroundEnabled = backgroundEnabled
+        self.backgroundColor = backgroundColor
+        self.backgroundCornerRadius = backgroundCornerRadius
+        self.backgroundPadding = backgroundPadding
+        self.backgroundBorderEnabled = backgroundBorderEnabled
+        self.backgroundBorderColor = backgroundBorderColor
+        self.backgroundBorderWidth = backgroundBorderWidth
+        self.backgroundBorderOpacity = backgroundBorderOpacity
+        self.backgroundShadow = backgroundShadow
+        self.shadow = shadow
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decode(String.self, forKey: .text)
+        fontName = try c.decode(String.self, forKey: .fontName)
+        fontSize = try c.decode(Double.self, forKey: .fontSize)
+        isBold = try c.decode(Bool.self, forKey: .isBold)
+        isItalic = try c.decode(Bool.self, forKey: .isItalic)
+        alignment = try c.decode(TextHorizontalAlignment.self, forKey: .alignment)
+        textColor = try c.decode(CodableColor.self, forKey: .textColor)
+        strokeEnabled = try c.decode(Bool.self, forKey: .strokeEnabled)
+        strokeColor = try c.decode(CodableColor.self, forKey: .strokeColor)
+        strokeWidth = try c.decode(Double.self, forKey: .strokeWidth)
+        backgroundEnabled = try c.decode(Bool.self, forKey: .backgroundEnabled)
+        backgroundColor = try c.decode(CodableColor.self, forKey: .backgroundColor)
+        backgroundCornerRadius = try c.decode(Double.self, forKey: .backgroundCornerRadius)
+        backgroundPadding = try c.decode(Double.self, forKey: .backgroundPadding)
+        backgroundBorderEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundBorderEnabled) ?? false
+        backgroundBorderColor = try c.decodeIfPresent(CodableColor.self, forKey: .backgroundBorderColor) ?? .white
+        backgroundBorderWidth = try c.decodeIfPresent(Double.self, forKey: .backgroundBorderWidth) ?? 2
+        backgroundBorderOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundBorderOpacity) ?? 1.0
+        backgroundShadow = try c.decodeIfPresent(ShadowStyle.self, forKey: .backgroundShadow) ?? .none
+        shadow = try c.decodeIfPresent(ShadowStyle.self, forKey: .shadow) ?? .none
+    }
 
     static let `default` = TextProperties(
         text: "여기에 입력",
@@ -717,6 +786,7 @@ struct TextProperties: Codable, Equatable {
         backgroundBorderColor: .white,
         backgroundBorderWidth: 2,
         backgroundBorderOpacity: 1.0,
+        backgroundShadow: .none,
         shadow: .none
     )
 }

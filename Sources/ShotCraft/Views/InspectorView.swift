@@ -316,6 +316,10 @@ struct InspectorView: View {
                         updateText(id: id) { $0.backgroundBorderOpacity = v }
                     }
                 }
+
+                shadowEditor("박스 그림자", shadow: props.backgroundShadow) { s in
+                    updateText(id: id) { $0.backgroundShadow = s }
+                }
             }
 
             shadowEditor("텍스트 그림자", shadow: props.shadow) { s in

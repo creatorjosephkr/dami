@@ -971,9 +971,20 @@ enum CanvasRenderer {
                 cornerHeight: CGFloat(props.backgroundCornerRadius),
                 transform: nil
             )
+            cg.saveGState()
+            if props.backgroundShadow.isEnabled {
+                let s = props.backgroundShadow
+                let shadowColor = s.color.nsColor.withAlphaComponent(CGFloat(s.opacity)).cgColor
+                cg.setShadow(
+                    offset: CGSize(width: s.offsetX, height: s.offsetY),
+                    blur: CGFloat(s.radius),
+                    color: shadowColor
+                )
+            }
             cg.addPath(bgPath)
             cg.setFillColor(props.backgroundColor.cgColor)
             cg.fillPath()
+            cg.restoreGState()
 
             if props.backgroundBorderEnabled && props.backgroundBorderWidth > 0 {
                 cg.addPath(bgPath)
