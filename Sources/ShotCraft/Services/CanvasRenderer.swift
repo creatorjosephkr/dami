@@ -566,7 +566,7 @@ enum CanvasRenderer {
                 transform: nil
             )
             if useExteriorOnlyShadow {
-                let halfStroke = (!props.isDashed && props.strokeWidth > 0) ? CGFloat(props.strokeWidth) / 2.0 : 0
+                let halfStroke = (props.strokeEnabled && !props.isDashed && props.strokeWidth > 0) ? CGFloat(props.strokeWidth) / 2.0 : 0
                 let outerRect = layer.frame.insetBy(dx: -halfStroke, dy: -halfStroke)
                 let outerR = min(min(outerRect.width, outerRect.height) / 2, cornerR + halfStroke)
                 let outerPath = CGPath(
@@ -584,7 +584,7 @@ enum CanvasRenderer {
                 cg.setFillColor(effectiveFillCG)
                 cg.fillPath()
             }
-            if props.strokeWidth > 0 {
+            if props.strokeEnabled && props.strokeWidth > 0 {
                 cg.addPath(path)
                 cg.setStrokeColor(props.strokeColor.cgColor)
                 cg.setLineWidth(CGFloat(props.strokeWidth))
@@ -593,7 +593,7 @@ enum CanvasRenderer {
 
         case .ellipse:
             if useExteriorOnlyShadow {
-                let halfStroke = (!props.isDashed && props.strokeWidth > 0) ? CGFloat(props.strokeWidth) / 2.0 : 0
+                let halfStroke = (props.strokeEnabled && !props.isDashed && props.strokeWidth > 0) ? CGFloat(props.strokeWidth) / 2.0 : 0
                 let outerRect = layer.frame.insetBy(dx: -halfStroke, dy: -halfStroke)
                 let outerPath = CGPath(ellipseIn: outerRect, transform: nil)
                 drawExteriorOnlyShadow(for: outerPath, bounds: outerRect, shadow: props.shadow, cg: cg)
@@ -604,7 +604,7 @@ enum CanvasRenderer {
                 cg.setFillColor(effectiveFillCG)
                 cg.fillEllipse(in: layer.frame)
             }
-            if props.strokeWidth > 0 {
+            if props.strokeEnabled && props.strokeWidth > 0 {
                 cg.setStrokeColor(props.strokeColor.cgColor)
                 cg.setLineWidth(CGFloat(props.strokeWidth))
                 cg.strokeEllipse(in: layer.frame)
@@ -1003,20 +1003,24 @@ enum CanvasRenderer {
                 cornerHeight: CGFloat(props.backgroundCornerRadius),
                 transform: nil
             )
-            cg.saveGState()
-            if props.backgroundShadow.isEnabled {
-                let s = props.backgroundShadow
-                let shadowColor = s.color.nsColor.withAlphaComponent(CGFloat(s.opacity)).cgColor
-                cg.setShadow(
-                    offset: CGSize(width: s.offsetX, height: s.offsetY),
-                    blur: CGFloat(s.radius),
-                    color: shadowColor
-                )
+            let bgAlpha = CGFloat(props.backgroundColor.alpha * props.backgroundOpacity)
+            if bgAlpha > 0 {
+                cg.saveGState()
+                if props.backgroundShadow.isEnabled {
+                    let s = props.backgroundShadow
+                    let shadowColor = s.color.nsColor.withAlphaComponent(CGFloat(s.opacity)).cgColor
+                    cg.setShadow(
+                        offset: CGSize(width: s.offsetX, height: s.offsetY),
+                        blur: CGFloat(s.radius),
+                        color: shadowColor
+                    )
+                }
+                cg.addPath(bgPath)
+                let bgFillCG = props.backgroundColor.nsColor.withAlphaComponent(bgAlpha).cgColor
+                cg.setFillColor(bgFillCG)
+                cg.fillPath()
+                cg.restoreGState()
             }
-            cg.addPath(bgPath)
-            cg.setFillColor(props.backgroundColor.cgColor)
-            cg.fillPath()
-            cg.restoreGState()
 
             if props.backgroundBorderEnabled && props.backgroundBorderWidth > 0 {
                 cg.addPath(bgPath)
@@ -1098,20 +1102,26 @@ enum CanvasRenderer {
         let minSide = min(rect.width, rect.height)
         switch props.kind {
         case .circleNumber:
-            cg.setFillColor(props.color.cgColor)
-            cg.fillEllipse(in: rect)
-            drawCenteredString("\(props.number)", color: props.textColor.nsColor, size: minSide * 0.56, in: rect, cg: cg)
+            if props.backgroundEnabled {
+                cg.setFillColor(props.color.cgColor)
+                cg.fillEllipse(in: rect)
+            }
+            drawCenteredString("\(props.number)", color: props.textColor.nsColor, size: minSide * (props.backgroundEnabled ? 0.56 : 0.72), in: rect, cg: cg)
 
         case .squareNumber:
-            let path = CGPath(roundedRect: rect, cornerWidth: minSide * 0.22, cornerHeight: minSide * 0.22, transform: nil)
-            cg.addPath(path)
-            cg.setFillColor(props.color.cgColor)
-            cg.fillPath()
-            drawCenteredString("\(props.number)", color: props.textColor.nsColor, size: minSide * 0.56, in: rect, cg: cg)
+            if props.backgroundEnabled {
+                let path = CGPath(roundedRect: rect, cornerWidth: minSide * 0.22, cornerHeight: minSide * 0.22, transform: nil)
+                cg.addPath(path)
+                cg.setFillColor(props.color.cgColor)
+                cg.fillPath()
+            }
+            drawCenteredString("\(props.number)", color: props.textColor.nsColor, size: minSide * (props.backgroundEnabled ? 0.56 : 0.72), in: rect, cg: cg)
 
         case .checkMark:
-            cg.setFillColor(props.color.cgColor)
-            cg.fillEllipse(in: rect)
+            if props.backgroundEnabled {
+                cg.setFillColor(props.color.cgColor)
+                cg.fillEllipse(in: rect)
+            }
             cg.setStrokeColor(props.textColor.cgColor)
             cg.setLineWidth(max(2.5, minSide * 0.12))
             cg.setLineCap(.round)
@@ -1138,24 +1148,26 @@ enum CanvasRenderer {
             cg.fillEllipse(in: inner)
 
         case .exclamation:
-            cg.setFillColor(props.color.cgColor)
-            cg.fillEllipse(in: rect)
-            drawCenteredString("!", color: props.textColor.nsColor, size: minSide * 0.62, in: rect, cg: cg)
+            if props.backgroundEnabled {
+                cg.setFillColor(props.color.cgColor)
+                cg.fillEllipse(in: rect)
+            }
+            drawCenteredString("!", color: props.textColor.nsColor, size: minSide * (props.backgroundEnabled ? 0.62 : 0.78), in: rect, cg: cg)
 
         case .settings:
-            drawSymbolBadge("gearshape.fill", bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
+            drawSymbolBadge("gearshape.fill", bgEnabled: props.backgroundEnabled, bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
         case .folder:
-            drawSymbolBadge("folder.fill", bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
+            drawSymbolBadge("folder.fill", bgEnabled: props.backgroundEnabled, bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
         case .search:
-            drawSymbolBadge("magnifyingglass", bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
+            drawSymbolBadge("magnifyingglass", bgEnabled: props.backgroundEnabled, bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
         case .copy:
-            drawSymbolBadge("doc.on.doc.fill", bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
+            drawSymbolBadge("doc.on.doc.fill", bgEnabled: props.backgroundEnabled, bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
         case .thumbsUp:
-            drawSymbolBadge("hand.thumbsup.fill", bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
+            drawSymbolBadge("hand.thumbsup.fill", bgEnabled: props.backgroundEnabled, bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
         case .thumbsDown:
-            drawSymbolBadge("hand.thumbsdown.fill", bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
+            drawSymbolBadge("hand.thumbsdown.fill", bgEnabled: props.backgroundEnabled, bgColor: props.color.cgColor, fgColor: props.textColor.nsColor, in: rect, cg: cg)
         case .plus, .minus, .multiply, .divide, .plusMinus, .equal:
-            drawMathSymbolStamp(props.kind, bgColor: props.color.cgColor, fgColor: props.textColor.cgColor, in: rect, cg: cg)
+            drawMathSymbolStamp(props.kind, bgEnabled: props.backgroundEnabled, bgColor: props.color.cgColor, fgColor: props.textColor.cgColor, in: rect, cg: cg)
         }
 
         cg.restoreGState()
@@ -1163,6 +1175,7 @@ enum CanvasRenderer {
 
     private static func drawMathSymbolStamp(
         _ kind: StampKind,
+        bgEnabled: Bool,
         bgColor: CGColor,
         fgColor: CGColor,
         in rect: CGRect,
@@ -1172,10 +1185,12 @@ enum CanvasRenderer {
         let cx = rect.midX
         let cy = rect.midY
         let strokeW = max(2.2, minSide * 0.115)
-        let halfLen = minSide * 0.23
+        let halfLen = minSide * (bgEnabled ? 0.23 : 0.30)
 
-        cg.setFillColor(bgColor)
-        cg.fillEllipse(in: rect)
+        if bgEnabled {
+            cg.setFillColor(bgColor)
+            cg.fillEllipse(in: rect)
+        }
 
         cg.setStrokeColor(fgColor)
         cg.setFillColor(fgColor)
@@ -1324,8 +1339,10 @@ enum CanvasRenderer {
             cg.strokePath()
 
         case .circleBadge:
-            cg.setFillColor(props.color.cgColor)
-            cg.fillEllipse(in: rect)
+            if props.backgroundEnabled {
+                cg.setFillColor(props.color.cgColor)
+                cg.fillEllipse(in: rect)
+            }
             cg.setStrokeColor(props.textColor.cgColor)
             cg.setLineWidth(max(2.5, minSide * 0.10))
             cg.setLineCap(.round)
@@ -1360,12 +1377,14 @@ enum CanvasRenderer {
         }
     }
 
-    private static func drawSymbolBadge(_ symbolName: String, bgColor: CGColor, fgColor: NSColor, in rect: CGRect, cg: CGContext) {
-        cg.setFillColor(bgColor)
-        cg.fillEllipse(in: rect)
+    private static func drawSymbolBadge(_ symbolName: String, bgEnabled: Bool, bgColor: CGColor, fgColor: NSColor, in rect: CGRect, cg: CGContext) {
+        if bgEnabled {
+            cg.setFillColor(bgColor)
+            cg.fillEllipse(in: rect)
+        }
 
         let minSide = min(rect.width, rect.height)
-        let config = NSImage.SymbolConfiguration(pointSize: max(10, minSide * 0.48), weight: .semibold)
+        let config = NSImage.SymbolConfiguration(pointSize: max(10, minSide * (bgEnabled ? 0.48 : 0.64)), weight: .semibold)
             .applying(NSImage.SymbolConfiguration(paletteColors: [fgColor]))
         guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
             .withSymbolConfiguration(config) else { return }

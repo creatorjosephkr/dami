@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-1.3.0}"
+VERSION="${1:-1.3.1}"
 APP_NAME="ShotCraft"
 BUNDLE_NAME="담이"
 CERT_NAME="ShotCraft Local Dev"
@@ -99,7 +99,7 @@ LOCEOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>6</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

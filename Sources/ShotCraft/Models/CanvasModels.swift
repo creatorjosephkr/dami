@@ -739,6 +739,7 @@ struct TextProperties: Codable, Equatable {
     var strokeWidth: Double
     var backgroundEnabled: Bool
     var backgroundColor: CodableColor
+    var backgroundOpacity: Double
     var backgroundCornerRadius: Double
     var backgroundPadding: Double
     var backgroundBorderEnabled: Bool
@@ -761,6 +762,7 @@ struct TextProperties: Codable, Equatable {
         strokeWidth: Double,
         backgroundEnabled: Bool,
         backgroundColor: CodableColor,
+        backgroundOpacity: Double = 1.0,
         backgroundCornerRadius: Double,
         backgroundPadding: Double,
         backgroundBorderEnabled: Bool,
@@ -782,6 +784,7 @@ struct TextProperties: Codable, Equatable {
         self.strokeWidth = strokeWidth
         self.backgroundEnabled = backgroundEnabled
         self.backgroundColor = backgroundColor
+        self.backgroundOpacity = backgroundOpacity
         self.backgroundCornerRadius = backgroundCornerRadius
         self.backgroundPadding = backgroundPadding
         self.backgroundBorderEnabled = backgroundBorderEnabled
@@ -806,6 +809,7 @@ struct TextProperties: Codable, Equatable {
         strokeWidth = try c.decode(Double.self, forKey: .strokeWidth)
         backgroundEnabled = try c.decode(Bool.self, forKey: .backgroundEnabled)
         backgroundColor = try c.decode(CodableColor.self, forKey: .backgroundColor)
+        backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 1.0
         backgroundCornerRadius = try c.decode(Double.self, forKey: .backgroundCornerRadius)
         backgroundPadding = try c.decode(Double.self, forKey: .backgroundPadding)
         backgroundBorderEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundBorderEnabled) ?? false
@@ -828,7 +832,8 @@ struct TextProperties: Codable, Equatable {
         strokeColor: .black,
         strokeWidth: 2,
         backgroundEnabled: true,
-        backgroundColor: CodableColor(red: 0.1, green: 0.1, blue: 0.14, alpha: 0.85),
+        backgroundColor: CodableColor(red: 0.1, green: 0.1, blue: 0.14, alpha: 1.0),
+        backgroundOpacity: 0.85,
         backgroundCornerRadius: 8,
         backgroundPadding: 10,
         backgroundBorderEnabled: false,
@@ -886,6 +891,7 @@ struct MosaicProperties: Codable, Equatable {
 struct StampProperties: Codable, Equatable {
     var kind: StampKind
     var number: Int
+    var backgroundEnabled: Bool
     var color: CodableColor
     var textColor: CodableColor
     var shadow: ShadowStyle
@@ -894,6 +900,7 @@ struct StampProperties: Codable, Equatable {
     init(
         kind: StampKind,
         number: Int,
+        backgroundEnabled: Bool = true,
         color: CodableColor,
         textColor: CodableColor,
         shadow: ShadowStyle,
@@ -901,6 +908,7 @@ struct StampProperties: Codable, Equatable {
     ) {
         self.kind = kind
         self.number = number
+        self.backgroundEnabled = backgroundEnabled
         self.color = color
         self.textColor = textColor
         self.shadow = shadow
@@ -908,13 +916,14 @@ struct StampProperties: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, number, color, textColor, shadow, arrowStyle
+        case kind, number, backgroundEnabled, color, textColor, shadow, arrowStyle
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decode(StampKind.self, forKey: .kind)
         number = try c.decode(Int.self, forKey: .number)
+        backgroundEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundEnabled) ?? true
         color = try c.decode(CodableColor.self, forKey: .color)
         textColor = try c.decode(CodableColor.self, forKey: .textColor)
         shadow = try c.decode(ShadowStyle.self, forKey: .shadow)
@@ -924,6 +933,7 @@ struct StampProperties: Codable, Equatable {
     static let `default` = StampProperties(
         kind: .circleNumber,
         number: 1,
+        backgroundEnabled: true,
         color: .red,
         textColor: .white,
         shadow: ShadowStyle(isEnabled: true, mode: .directional, color: .black, opacity: 0.25, radius: 6, distance: 3, angle: 90),
@@ -943,6 +953,7 @@ struct ShapeProperties: Codable, Equatable {
     var fillEnabled: Bool
     var fillColor: CodableColor
     var fillOpacity: Double
+    var strokeEnabled: Bool
     var strokeColor: CodableColor
     var strokeWidth: Double
     var cornerRadius: Double
@@ -958,6 +969,7 @@ struct ShapeProperties: Codable, Equatable {
         fillEnabled: Bool,
         fillColor: CodableColor,
         fillOpacity: Double = 0.2,
+        strokeEnabled: Bool = true,
         strokeColor: CodableColor,
         strokeWidth: Double,
         cornerRadius: Double,
@@ -972,6 +984,7 @@ struct ShapeProperties: Codable, Equatable {
         self.fillEnabled = fillEnabled
         self.fillColor = fillColor
         self.fillOpacity = fillOpacity
+        self.strokeEnabled = strokeEnabled
         self.strokeColor = strokeColor
         self.strokeWidth = strokeWidth
         self.cornerRadius = cornerRadius
@@ -985,7 +998,7 @@ struct ShapeProperties: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case kind, fillEnabled, fillColor, fillOpacity
-        case strokeColor, strokeWidth, cornerRadius, isDashed
+        case strokeEnabled, strokeColor, strokeWidth, cornerRadius, isDashed
         case arrowStartStyle, arrowEndStyle, polylineArrowPosition, polylineArrowStyle, shadow
     }
 
@@ -995,6 +1008,7 @@ struct ShapeProperties: Codable, Equatable {
         self.fillEnabled = try c.decodeIfPresent(Bool.self, forKey: .fillEnabled) ?? false
         self.fillColor = try c.decodeIfPresent(CodableColor.self, forKey: .fillColor) ?? .red
         self.fillOpacity = try c.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 1.0
+        self.strokeEnabled = try c.decodeIfPresent(Bool.self, forKey: .strokeEnabled) ?? true
         self.strokeColor = try c.decodeIfPresent(CodableColor.self, forKey: .strokeColor) ?? .red
         self.strokeWidth = try c.decodeIfPresent(Double.self, forKey: .strokeWidth) ?? 4
         self.cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 8
@@ -1013,6 +1027,7 @@ struct ShapeProperties: Codable, Equatable {
             fillEnabled: false,
             fillColor: .red,
             fillOpacity: 0.2,
+            strokeEnabled: true,
             strokeColor: .red,
             strokeWidth: 4,
             cornerRadius: 8,

@@ -4,12 +4,16 @@ import SwiftUI
 final class FloatingBarState: ObservableObject {
     @Published var isExpanded: Bool
     @Published var isShiftPressed: Bool = false
+    @Published var isPinned: Bool
     var onToggleRequested: (() -> Void)?
+    var onPinToggleRequested: (() -> Void)?
     var onCardSizeChanged: ((CGSize) -> Void)?
     var onUserDragged: (() -> Void)?
+    var onUserDragEnded: (() -> Void)?
 
-    init(isExpanded: Bool = false) {
+    init(isExpanded: Bool = false, isPinned: Bool = false) {
         self.isExpanded = isExpanded
+        self.isPinned = isPinned
     }
 }
 
@@ -18,10 +22,12 @@ struct QuickCaptureBarView: View {
     @ObservedObject var barState: FloatingBarState
     @ObservedObject var settings = AppSettings.shared
     @State private var dragHandleRect: CGRect = .zero
+    @State private var isHoveringBar: Bool = false
     let onOpenEditor: () -> Void
     let onOpenSettings: () -> Void
 
     private var isExpanded: Bool { barState.isExpanded }
+    private var showPinButton: Bool { isHoveringBar || barState.isPinned }
 
     private var theme: AppThemePalette { .current(settings.model.appTheme) }
     private var barBackgroundOpacity: Double {
@@ -239,9 +245,15 @@ struct QuickCaptureBarView: View {
             ZStack {
                 theme.barBackground
                     .opacity(barBackgroundOpacity)
-                WindowDragArea(onDragged: {
-                    barState.onUserDragged?()
-                })
+                WindowDragArea(
+                    excludedTopLeftSize: showPinButton ? CGSize(width: 22, height: 22) : .zero,
+                    onDragged: {
+                        barState.onUserDragged?()
+                    },
+                    onDragEnded: {
+                        barState.onUserDragEnded?()
+                    }
+                )
             }
         )
         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -253,6 +265,16 @@ struct QuickCaptureBarView: View {
                         .padding(-barBorderWidth)
                         .allowsHitTesting(false)
                 }
+            }
+        )
+        .overlay(alignment: .topLeading) {
+            pinLockButton
+                .padding(.top, 2)
+                .padding(.leading, 2)
+        }
+        .overlay(
+            FloatingBarHoverTracker { hovering in
+                isHoveringBar = hovering
             }
         )
         .padding(outerBorderInset)
@@ -288,6 +310,7 @@ struct QuickCaptureBarView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(theme.secondaryText)
             WindowDragArea(
+                excludedTopLeftSize: showPinButton ? CGSize(width: 16, height: 14) : .zero,
                 onHoverChanged: { hovering in
                     if hovering {
                         FloatingBarTooltipController.shared.show(
@@ -301,6 +324,9 @@ struct QuickCaptureBarView: View {
                 },
                 onDragged: {
                     barState.onUserDragged?()
+                },
+                onDragEnded: {
+                    barState.onUserDragEnded?()
                 }
             )
         }
@@ -318,6 +344,40 @@ struct QuickCaptureBarView: View {
                     }
             }
         )
+    }
+
+    private var pinLockButton: some View {
+        Button {
+            FloatingBarTooltipController.shared.hideAll()
+            barState.onPinToggleRequested?()
+        } label: {
+            Image(systemName: barState.isPinned ? "lock.fill" : "lock.open.fill")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(barState.isPinned ? .white : theme.primaryText)
+                .frame(width: 18, height: 18)
+                .background(
+                    Circle()
+                        .fill(barState.isPinned ? theme.accent : opaqueButtonBackground)
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            barState.isPinned ? Color.white.opacity(0.35) : theme.border,
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 1)
+        }
+        .buttonStyle(.plain)
+        .floatingBarTooltip(
+            barState.isPinned ? "플로팅 바 화면 고정 해제" : "현재 위치와 상태로 플로팅 바 고정",
+            id: "pinBar"
+        )
+        .opacity(showPinButton ? (isHoveringBar ? 1.0 : 0.88) : 0.0)
+        .scaleEffect(showPinButton ? 1.0 : 0.75)
+        .allowsHitTesting(showPinButton)
+        .animation(.easeOut(duration: 0.15), value: showPinButton)
+        .animation(.easeOut(duration: 0.15), value: isHoveringBar)
     }
 
     private var collapseToggleButton: some View {
@@ -612,26 +672,111 @@ private extension View {
     }
 }
 
+private struct FloatingBarHoverTracker: NSViewRepresentable {
+    var onHoverChanged: (Bool) -> Void
+
+    func makeNSView(context: Context) -> HoverTrackingNSView {
+        let view = HoverTrackingNSView()
+        view.onHoverChanged = onHoverChanged
+        return view
+    }
+
+    func updateNSView(_ nsView: HoverTrackingNSView, context: Context) {
+        nsView.onHoverChanged = onHoverChanged
+    }
+}
+
+private final class HoverTrackingNSView: NSView {
+    var onHoverChanged: ((Bool) -> Void)?
+    private var trackingAreaRef: NSTrackingArea?
+    private var isCurrentlyHovered = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+        syncHoverState()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        setHovered(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        setHovered(false)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            setHovered(false)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func syncHoverState() {
+        guard let window else {
+            setHovered(false)
+            return
+        }
+        let mouseInWindow = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let mouseInView = convert(mouseInWindow, from: nil)
+        setHovered(bounds.contains(mouseInView))
+    }
+
+    private func setHovered(_ hovered: Bool) {
+        guard isCurrentlyHovered != hovered else { return }
+        isCurrentlyHovered = hovered
+        DispatchQueue.main.async { [weak self] in
+            self?.onHoverChanged?(hovered)
+        }
+    }
+}
+
 private struct WindowDragArea: NSViewRepresentable {
+    var excludedTopLeftSize: CGSize = .zero
     var onHoverChanged: ((Bool) -> Void)? = nil
     var onDragged: (() -> Void)? = nil
+    var onDragEnded: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> DragAreaNSView {
         let view = DragAreaNSView()
+        view.excludedTopLeftSize = excludedTopLeftSize
         view.onHoverChanged = onHoverChanged
         view.onDragged = onDragged
+        view.onDragEnded = onDragEnded
         return view
     }
 
     func updateNSView(_ nsView: DragAreaNSView, context: Context) {
+        let exclusionChanged = nsView.excludedTopLeftSize != excludedTopLeftSize
+        nsView.excludedTopLeftSize = excludedTopLeftSize
         nsView.onHoverChanged = onHoverChanged
         nsView.onDragged = onDragged
+        nsView.onDragEnded = onDragEnded
+        if exclusionChanged {
+            nsView.window?.invalidateCursorRects(for: nsView)
+        }
     }
 }
 
 private final class DragAreaNSView: NSView {
+    var excludedTopLeftSize: CGSize = .zero
     var onHoverChanged: ((Bool) -> Void)?
     var onDragged: (() -> Void)?
+    var onDragEnded: (() -> Void)?
     private var isDragging = false
     private var dragStartMouseLocation: NSPoint = .zero
     private var dragStartWindowOrigin: NSPoint = .zero
@@ -639,6 +784,24 @@ private final class DragAreaNSView: NSView {
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private var excludedTopLeftRect: NSRect {
+        guard excludedTopLeftSize.width > 0, excludedTopLeftSize.height > 0 else { return .zero }
+        return NSRect(
+            x: 0,
+            y: max(0, bounds.height - excludedTopLeftSize.height),
+            width: excludedTopLeftSize.width,
+            height: excludedTopLeftSize.height
+        )
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = convert(point, from: superview)
+        if !excludedTopLeftRect.isEmpty && excludedTopLeftRect.contains(localPoint) {
+            return nil
+        }
+        return super.hitTest(point)
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -696,6 +859,7 @@ private final class DragAreaNSView: NSView {
         isDragging = false
         NSCursor.pop()
         window?.invalidateCursorRects(for: self)
+        onDragEnded?()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -706,6 +870,28 @@ private final class DragAreaNSView: NSView {
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .openHand)
+        let excluded = excludedTopLeftRect
+        guard !excluded.isEmpty else {
+            addCursorRect(bounds, cursor: .openHand)
+            return
+        }
+        let bottomRect = NSRect(
+            x: bounds.minX,
+            y: bounds.minY,
+            width: bounds.width,
+            height: max(0, excluded.minY - bounds.minY)
+        )
+        if bottomRect.width > 0 && bottomRect.height > 0 {
+            addCursorRect(bottomRect, cursor: .openHand)
+        }
+        let rightTopRect = NSRect(
+            x: excluded.maxX,
+            y: excluded.minY,
+            width: max(0, bounds.maxX - excluded.maxX),
+            height: max(0, bounds.maxY - excluded.minY)
+        )
+        if rightTopRect.width > 0 && rightTopRect.height > 0 {
+            addCursorRect(rightTopRect, cursor: .openHand)
+        }
     }
 }

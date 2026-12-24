@@ -54,59 +54,90 @@ struct StampPanelView: View {
 
             Divider()
 
-            HStack {
-                Text("아이콘")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.secondary)
-                Spacer()
-                Button {
-                    let added = iconStore.presentImportPanel()
-                    if let first = added.first {
-                        viewModel.activeCustomIconID = first.id
-                        viewModel.selectedTool = .customIcon
-                    }
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                }
-                .buttonStyle(.plain)
-                .help("SVG 또는 PNG 아이콘 등록")
-            }
-
-            if iconStore.items.isEmpty {
-                Text("SVG / PNG\n+ 버튼으로 추가")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(Color.secondary.opacity(0.06))
-                    .cornerRadius(6)
-                Spacer(minLength: 0)
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 50))], spacing: 6) {
-                        ForEach(iconStore.items) { item in
-                            CustomIconCell(
-                                item: item,
-                                isSelected: viewModel.selectedTool == .customIcon && viewModel.activeCustomIconID == item.id,
-                                onSelect: {
-                                    viewModel.activeCustomIconID = item.id
-                                    viewModel.selectedTool = .customIcon
-                                },
-                                onDelete: {
-                                    iconStore.deleteIcon(id: item.id)
-                                    if viewModel.activeCustomIconID == item.id {
-                                        viewModel.activeCustomIconID = iconStore.items.first?.id
-                                    }
-                                }
-                            )
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("아이콘")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button {
+                        let added = iconStore.presentImportPanel()
+                        if let first = added.first {
+                            viewModel.activeCustomIconID = first.id
+                            viewModel.selectedTool = .customIcon
                         }
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
                     }
-                    .padding(6)
+                    .buttonStyle(.plain)
+                    .help("SVG 또는 PNG 아이콘 등록")
                 }
-                .background(Color.white)
-                .cornerRadius(8)
-                .frame(maxHeight: .infinity)
+
+                if iconStore.items.isEmpty {
+                    Text("SVG / PNG\n+ 버튼 또는\n개체 드래그로 추가")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                        .background(Color.secondary.opacity(0.06))
+                        .cornerRadius(6)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 50))], spacing: 6) {
+                            ForEach(iconStore.items) { item in
+                                CustomIconCell(
+                                    item: item,
+                                    isSelected: viewModel.selectedTool == .customIcon && viewModel.activeCustomIconID == item.id,
+                                    onSelect: {
+                                        viewModel.activeCustomIconID = item.id
+                                        viewModel.selectedTool = .customIcon
+                                    },
+                                    onDelete: {
+                                        iconStore.deleteIcon(id: item.id)
+                                        if viewModel.activeCustomIconID == item.id {
+                                            viewModel.activeCustomIconID = iconStore.items.first?.id
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        .padding(6)
+                    }
+                    .background(Color.white)
+                    .cornerRadius(8)
+                    .frame(maxHeight: .infinity)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(ScreenRectDropZoneTracker(zoneID: "stampPanelCustomIcons"))
+            .overlay(
+                Group {
+                    if iconStore.isCanvasDragHoveringDropZone {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(theme.accent.opacity(0.16))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(theme.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                            )
+                            .overlay(
+                                VStack(spacing: 4) {
+                                    Image(systemName: "plus.circle.fill")
+                                        .font(.system(size: 20, weight: .semibold))
+                                    Text("놓아서 아이콘 등록")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .multilineTextAlignment(.center)
+                                }
+                                .foregroundColor(theme.accent)
+                                .padding(8)
+                                .background(Color.white.opacity(0.92))
+                                .cornerRadius(8)
+                                .shadow(color: Color.black.opacity(0.12), radius: 4, x: 0, y: 2)
+                            )
+                            .allowsHitTesting(false)
+                    }
+                }
+            )
+            .animation(.easeOut(duration: 0.14), value: iconStore.isCanvasDragHoveringDropZone)
         }
         .padding(8)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -133,6 +164,59 @@ struct StampPanelView: View {
         case .plusMinus: return "plusminus.circle.fill"
         case .equal: return "equal.circle.fill"
         }
+    }
+}
+
+struct ScreenRectDropZoneTracker: NSViewRepresentable {
+    let zoneID: String
+
+    func makeNSView(context: Context) -> ScreenRectTrackerNSView {
+        let view = ScreenRectTrackerNSView()
+        view.zoneID = zoneID
+        return view
+    }
+
+    func updateNSView(_ nsView: ScreenRectTrackerNSView, context: Context) {
+        nsView.zoneID = zoneID
+        nsView.registerIfNeeded()
+    }
+
+    static func dismantleNSView(_ nsView: ScreenRectTrackerNSView, coordinator: ()) {
+        nsView.unregister()
+    }
+}
+
+final class ScreenRectTrackerNSView: NSView {
+    var zoneID: String = ""
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            registerIfNeeded()
+        } else {
+            unregister()
+        }
+    }
+
+    func registerIfNeeded() {
+        guard !zoneID.isEmpty else { return }
+        let id = zoneID
+        CustomIconStore.shared.registerDropZone(id: id) { [weak self] in
+            guard let self, let window = self.window, window.isVisible, !window.isMiniaturized else {
+                return nil
+            }
+            let rectInWindow = self.convert(self.bounds, to: nil)
+            return window.convertToScreen(rectInWindow)
+        }
+    }
+
+    func unregister() {
+        guard !zoneID.isEmpty else { return }
+        CustomIconStore.shared.unregisterDropZone(id: zoneID)
     }
 }
 

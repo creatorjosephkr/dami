@@ -2796,8 +2796,14 @@ final class EditorCanvasNSView: NSView {
                     duplicateSelectionForDrag()
                 }
             }
-            if isOptionDragDuplicate {
+            let isOverIconDropZone = CustomIconStore.shared.isPointInDropZone(NSEvent.mouseLocation)
+            if CustomIconStore.shared.isCanvasDragHoveringDropZone != isOverIconDropZone {
+                CustomIconStore.shared.isCanvasDragHoveringDropZone = isOverIconDropZone
+            }
+            if isOverIconDropZone || isOptionDragDuplicate {
                 NSCursor.dragCopy.set()
+            } else {
+                NSCursor.arrow.set()
             }
             let moveDX: CGFloat
             let moveDY: CGFloat
@@ -2925,9 +2931,10 @@ final class EditorCanvasNSView: NSView {
             activeAnchorIndex = nil
             activeBezierHandle = nil
             activeEndpointIndex = nil
-            if isOptionDragDuplicate {
+            if isOptionDragDuplicate || CustomIconStore.shared.isCanvasDragHoveringDropZone {
                 NSCursor.arrow.set()
             }
+            CustomIconStore.shared.isCanvasDragHoveringDropZone = false
             isRotatingSelection = false
             isDraggingSelection = false
             isOptionDragDuplicate = false
@@ -2936,6 +2943,21 @@ final class EditorCanvasNSView: NSView {
             activeMarqueeToolHandle = nil
             initialMarqueeRect = nil
             needsDisplay = true
+        }
+
+        if isDraggingSelection && CustomIconStore.shared.isPointInDropZone(NSEvent.mouseLocation) {
+            if pushedUndoForDrag {
+                if isOptionDragDuplicate {
+                    _ = viewModel.registerSelectedLayersAsCustomIcon()
+                    viewModel.revertLastUndoSnapshot()
+                } else {
+                    viewModel.revertLastUndoSnapshot()
+                    _ = viewModel.registerSelectedLayersAsCustomIcon()
+                }
+            } else {
+                _ = viewModel.registerSelectedLayersAsCustomIcon()
+            }
+            return
         }
 
         guard let start = dragStart else { return }
@@ -3256,6 +3278,7 @@ final class EditorCanvasNSView: NSView {
         menu.addItem(withTitle: "맨 뒤로 보내기", action: #selector(sendToBack), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "선택한 개체 PNG로 저장...", action: #selector(saveSelectedAsPNG), keyEquivalent: "")
+        menu.addItem(withTitle: "사용자 아이콘으로 등록", action: #selector(registerSelectedAsCustomIcon), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "삭제", action: #selector(deleteItem), keyEquivalent: "")
         menu.items.forEach { $0.target = self }
@@ -3609,6 +3632,7 @@ final class EditorCanvasNSView: NSView {
     @objc private func groupSelectedItems() { viewModel.groupSelectedLayers(); needsDisplay = true }
     @objc private func ungroupSelectedItems() { viewModel.ungroupSelectedLayers(); needsDisplay = true }
     @objc private func saveSelectedAsPNG() { viewModel.saveSelectedLayersAsPNG() }
+    @objc private func registerSelectedAsCustomIcon() { _ = viewModel.registerSelectedLayersAsCustomIcon() }
     @objc private func deleteItem() { viewModel.deleteSelectedLayers(); needsDisplay = true }
     @objc private func selectAllItems() { viewModel.selectAllLayers(); needsDisplay = true }
     @objc private func pasteAtContextMenuPoint() { viewModel.pasteAction(at: contextMenuDocPoint); needsDisplay = true }

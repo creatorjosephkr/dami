@@ -156,9 +156,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         let collapsedFit = measureCollapsed.fittingSize
         barCollapsedSize = NSSize(width: max(120, ceil(collapsedFit.width)), height: max(48, ceil(collapsedFit.height)))
 
-        barState.isExpanded = false
+        let savedModel = AppSettings.shared.model
+        let isPinned = savedModel.floatingBarPinned
+        let initialExpanded = isPinned ? savedModel.floatingBarPinnedExpanded : false
+
+        barState.isPinned = isPinned
+        barState.isExpanded = initialExpanded
         barState.onToggleRequested = { [weak self] in
             self?.toggleCaptureBarExpansion()
+        }
+        barState.onPinToggleRequested = { [weak self] in
+            self?.toggleCaptureBarPinned()
         }
         barState.onCardSizeChanged = { [weak self] size in
             self?.handleCaptureBarCardSizeChanged(size)
@@ -174,6 +182,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
                 self?.barLogicalCenterY = frame.midY
             }
         }
+        barState.onUserDragEnded = { [weak self] in
+            self?.persistPinnedBarStateIfNeeded()
+        }
 
         let barView = QuickCaptureBarView(
             viewModel: viewModel,
@@ -187,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         )
         let hosting = NSHostingView(rootView: barView)
         hosting.sizingOptions = []
-        let initialSize = barCollapsedSize
+        let initialSize = initialExpanded ? barExpandedSize : barCollapsedSize
         hosting.setFrameSize(initialSize)
 
         let window = FloatingBarPanel(
@@ -206,7 +217,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         window.hasShadow = true
         window.contentView = hosting
 
-        if let screen = NSScreen.main ?? NSScreen.screens.first {
+        if isPinned,
+           let savedX = savedModel.floatingBarPinnedX,
+           let savedY = savedModel.floatingBarPinnedY {
+            let clampedOrigin = clampedBarOrigin(NSPoint(x: savedX, y: savedY), size: initialSize)
+            window.setFrameOrigin(clampedOrigin)
+        } else if let screen = NSScreen.main ?? NSScreen.screens.first {
             let vf = screen.visibleFrame
             // Position left edge so the bar lands centered once expanded on launch
             let x = max(vf.minX, vf.midX - barExpandedSize.width / 2)
@@ -222,15 +238,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        // Smoothly expand from collapsed state on initial app launch
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
-            guard let self, self.barWindow != nil, !self.barState.isExpanded else { return }
-            self.setCaptureBarExpanded(true, animated: true)
+        if !isPinned {
+            // Smoothly expand from collapsed state on initial app launch
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                guard let self, self.barWindow != nil, !self.barState.isPinned, !self.barState.isExpanded else { return }
+                self.setCaptureBarExpanded(true, animated: true)
+            }
         }
+    }
+
+    private func clampedBarOrigin(_ origin: NSPoint, size: NSSize) -> NSPoint {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return origin }
+        let targetScreen = screens.first(where: { $0.frame.contains(origin) })
+            ?? screens.min(by: { a, b in
+                let da = hypot(origin.x - a.visibleFrame.midX, origin.y - a.visibleFrame.midY)
+                let db = hypot(origin.x - b.visibleFrame.midX, origin.y - b.visibleFrame.midY)
+                return da < db
+            })
+            ?? NSScreen.main
+            ?? screens[0]
+        let vf = targetScreen.visibleFrame
+        let clampedX = min(max(origin.x, vf.minX), max(vf.minX, vf.maxX - size.width))
+        let clampedY = min(max(origin.y, vf.minY), max(vf.minY, vf.maxY - size.height))
+        return NSPoint(x: clampedX.rounded(), y: clampedY.rounded())
+    }
+
+    private func toggleCaptureBarPinned() {
+        let nextPinned = !barState.isPinned
+        barState.isPinned = nextPinned
+        if nextPinned {
+            isCaptureBarDockedToEditor = false
+            barDockWorkItem?.cancel()
+            barDockWorkItem = nil
+            barFollowWorkItem?.cancel()
+            barFollowWorkItem = nil
+            persistPinnedBarStateIfNeeded()
+        } else {
+            AppSettings.shared.model.floatingBarPinned = false
+        }
+    }
+
+    private func persistPinnedBarStateIfNeeded() {
+        guard barState.isPinned, let frame = barWindow?.frame else { return }
+        var model = AppSettings.shared.model
+        model.floatingBarPinned = true
+        model.floatingBarPinnedX = Double(frame.origin.x)
+        model.floatingBarPinnedY = Double(frame.origin.y)
+        model.floatingBarPinnedExpanded = barState.isExpanded
+        AppSettings.shared.model = model
     }
 
     private func toggleCaptureBarExpansion() {
         setCaptureBarExpanded(!barState.isExpanded, animated: true)
+        persistPinnedBarStateIfNeeded()
     }
 
     private func setCaptureBarExpanded(_ expand: Bool, animated: Bool) {
@@ -303,7 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     private func handleCaptureBarCardSizeChanged(_ size: CGSize) {
         let rounded = NSSize(width: max(120, ceil(size.width)), height: max(48, ceil(size.height)))
         let isShowingShiftNotice = viewModel.canAppendToCurrentCanvas && barState.isShiftPressed
-        let useLeadingAnchor = isShiftSizeTransition || isShowingShiftNotice || isCaptureBarDockedToEditor
+        let useLeadingAnchor = isShiftSizeTransition || isShowingShiftNotice || isCaptureBarDockedToEditor || barState.isPinned
         isShiftSizeTransition = false
         let anchor: BarHorizontalAnchor = useLeadingAnchor ? .leading : .center
 
@@ -438,7 +499,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     }
 
     private func scheduleDockedCaptureBarFollow() {
-        guard isCaptureBarDockedToEditor,
+        guard !barState.isPinned,
+              isCaptureBarDockedToEditor,
               barDockWorkItem == nil,
               let editor = editorWindow,
               editor.isVisible,
@@ -477,7 +539,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     }
 
     private func collapseAndDockCaptureBar(to editor: NSWindow) {
-        guard barWindow != nil else { return }
+        guard barWindow != nil, !barState.isPinned else { return }
         wasCaptureBarExpandedBeforeEditor = barState.isExpanded
         barDockWorkItem?.cancel()
         barDockWorkItem = nil
@@ -620,7 +682,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "담이 (Dami)",
-            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.0",
+            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.1",
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)
@@ -759,7 +821,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             barDockWorkItem = nil
             barFollowWorkItem?.cancel()
             barFollowWorkItem = nil
-            if barWindow != nil && wasCaptureBarExpandedBeforeEditor && !barState.isExpanded {
+            if !barState.isPinned && barWindow != nil && wasCaptureBarExpandedBeforeEditor && !barState.isExpanded {
                 setCaptureBarExpanded(true, animated: true)
             }
         }

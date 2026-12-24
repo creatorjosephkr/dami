@@ -48,6 +48,10 @@ final class AppSettings: ObservableObject {
         var floatingBarBorderEnabled: Bool = true
         var floatingBarBorderColor: CodableColor = defaultFloatingBarBorderColor
         var floatingBarBorderWidth: Double = 1.0
+        var floatingBarPinned: Bool = false
+        var floatingBarPinnedX: Double? = nil
+        var floatingBarPinnedY: Double? = nil
+        var floatingBarPinnedExpanded: Bool = true
         var favoriteColors: [CodableColor] = defaultFavoriteColors
         var watermark: WatermarkConfig = .default
         var defaultStampSize: Double = 44
@@ -76,6 +80,10 @@ final class AppSettings: ObservableObject {
             floatingBarBorderColor = try c.decodeIfPresent(CodableColor.self, forKey: .floatingBarBorderColor)
                 ?? Self.defaultFloatingBarBorderColor
             floatingBarBorderWidth = try c.decodeIfPresent(Double.self, forKey: .floatingBarBorderWidth) ?? 1.0
+            floatingBarPinned = try c.decodeIfPresent(Bool.self, forKey: .floatingBarPinned) ?? false
+            floatingBarPinnedX = try c.decodeIfPresent(Double.self, forKey: .floatingBarPinnedX)
+            floatingBarPinnedY = try c.decodeIfPresent(Double.self, forKey: .floatingBarPinnedY)
+            floatingBarPinnedExpanded = try c.decodeIfPresent(Bool.self, forKey: .floatingBarPinnedExpanded) ?? true
             favoriteColors = try c.decodeIfPresent([CodableColor].self, forKey: .favoriteColors) ?? Self.defaultFavoriteColors
             watermark = try c.decodeIfPresent(WatermarkConfig.self, forKey: .watermark) ?? .default
             defaultStampSize = try c.decodeIfPresent(Double.self, forKey: .defaultStampSize) ?? 44

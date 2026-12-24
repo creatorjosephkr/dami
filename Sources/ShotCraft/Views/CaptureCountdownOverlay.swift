@@ -40,7 +40,7 @@ final class CaptureCountdownOverlayController {
             backing: .buffered,
             defer: false
         )
-        window.level = .screenSaver
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true

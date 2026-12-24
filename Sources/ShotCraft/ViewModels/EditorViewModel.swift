@@ -67,6 +67,7 @@ final class EditorViewModel: ObservableObject {
     // Active tool defaults
     @Published var activeStampKind: StampKind = .circleNumber
     @Published var nextStampNumber: Int = 1
+    @Published var activeStampBackgroundEnabled: Bool = true
     @Published var activeStampColor: CodableColor = .red
     @Published var activeStampTextColor: CodableColor = StampProperties.default.textColor
     @Published var activeStampShadow: ShadowStyle = StampProperties.default.shadow
@@ -76,6 +77,7 @@ final class EditorViewModel: ObservableObject {
         var props = StampProperties.default
         props.kind = kind ?? activeStampKind
         props.number = nextStampNumber
+        props.backgroundEnabled = activeStampBackgroundEnabled
         props.color = activeStampColor
         props.textColor = activeStampTextColor
         props.shadow = activeStampShadow
@@ -83,6 +85,7 @@ final class EditorViewModel: ObservableObject {
         return props
     }
     @Published var activeCustomIconID: UUID?
+    @Published var activeShapeStrokeEnabled: Bool = true
     @Published var activeShapeColor: CodableColor = .red
     @Published var activeShapeWidth: Double = 4
     @Published var activeShapeFillEnabled: Bool = false
@@ -96,11 +99,15 @@ final class EditorViewModel: ObservableObject {
 
     func defaultShapeProperties(for kind: ShapeKind) -> ShapeProperties {
         var props = ShapeProperties.default(kind: kind)
+        props.strokeEnabled = (kind == .rectangle || kind == .ellipse) ? activeShapeStrokeEnabled : true
         props.strokeColor = activeShapeColor
         props.strokeWidth = activeShapeWidth
         props.isDashed = activeShapeIsDashed
         props.shadow = activeShapeShadow
         props.fillEnabled = activeShapeFillEnabled
+        if (kind == .rectangle || kind == .ellipse) && !props.strokeEnabled && !props.fillEnabled {
+            props.fillEnabled = true
+        }
         props.fillColor = activeShapeFillColor
         props.fillOpacity = activeShapeFillOpacity
         props.cornerRadius = activeShapeCornerRadius
@@ -119,6 +126,7 @@ final class EditorViewModel: ObservableObject {
         activeShapeIsDashed = props.isDashed
         activeShapeShadow = props.shadow
         if props.kind == .rectangle || props.kind == .ellipse {
+            activeShapeStrokeEnabled = props.strokeEnabled
             activeShapeFillEnabled = props.fillEnabled
             activeShapeFillColor = props.fillColor
             activeShapeFillOpacity = props.fillOpacity
@@ -251,6 +259,8 @@ final class EditorViewModel: ObservableObject {
     }
 
     private var overlayCoordinator: CaptureOverlayCoordinator?
+    private var activeCaptureTask: Task<Void, Never>?
+    private var isModalConfirmationActive: Bool = false
     let settings = AppSettings.shared
     let iconStore = CustomIconStore.shared
     var onRequestShowEditor: (() -> Void)?
@@ -358,8 +368,34 @@ final class EditorViewModel: ObservableObject {
         statusMessage = ""
     }
 
+    var hasActiveModalSession: Bool {
+        isModalConfirmationActive || NSApp.modalWindow != nil
+    }
+
+    @discardableResult
+    private func focusActiveModalIfNeeded() -> Bool {
+        guard hasActiveModalSession else { return false }
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.modalWindow?.makeKeyAndOrderFront(nil)
+        NSSound.beep()
+        return true
+    }
+
+    func cancelActiveCaptureFlow() {
+        cancelCountdown()
+        activeCaptureTask?.cancel()
+        activeCaptureTask = nil
+        overlayCoordinator?.cancelActiveCapture()
+        overlayCoordinator = nil
+    }
+
     func confirmBeforeReplacingDocument() -> Bool {
+        guard !focusActiveModalIfNeeded() else { return false }
         guard hasContent && hasUnsavedProjectChanges else { return true }
+        cancelActiveCaptureFlow()
+        isModalConfirmationActive = true
+        defer { isModalConfirmationActive = false }
+
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -372,7 +408,8 @@ final class EditorViewModel: ObservableObject {
         }
         alert.addButton(withTitle: "프로젝트 저장 후 계속")
         alert.addButton(withTitle: "저장 안 하고 계속")
-        alert.addButton(withTitle: "취소")
+        let cancelButton = alert.addButton(withTitle: "취소")
+        cancelButton.keyEquivalent = "\u{1b}"
 
         let response = alert.runModal()
         switch response {
@@ -386,10 +423,16 @@ final class EditorViewModel: ObservableObject {
     }
 
     func confirmCloseEditor() -> Bool {
+        guard !focusActiveModalIfNeeded() else { return false }
         guard hasContent && hasUnsavedProjectChanges else {
             resetDocument()
             return true
         }
+        cancelActiveCaptureFlow()
+        isModalConfirmationActive = true
+        defer { isModalConfirmationActive = false }
+
+        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
         if let projectURL = currentProjectURL {
@@ -401,7 +444,8 @@ final class EditorViewModel: ObservableObject {
         }
         alert.addButton(withTitle: "저장 후 닫기")
         alert.addButton(withTitle: "저장 안 하고 닫기")
-        alert.addButton(withTitle: "취소")
+        let cancelButton = alert.addButton(withTitle: "취소")
+        cancelButton.keyEquivalent = "\u{1b}"
 
         let response = alert.runModal()
         switch response {
@@ -457,6 +501,12 @@ final class EditorViewModel: ObservableObject {
         selectedLayerIDs = selectedLayerIDs.filter { id in document.layers.contains { $0.id == id } }
     }
 
+    func revertLastUndoSnapshot() {
+        guard let prev = undoStack.popLast() else { return }
+        document = prev
+        selectedLayerIDs = selectedLayerIDs.filter { id in document.layers.contains { $0.id == id } }
+    }
+
     // MARK: - Capture Actions
 
     func cancelCountdown() {
@@ -503,12 +553,13 @@ final class EditorViewModel: ObservableObject {
             self.countdownTask = nil
             // Allow WindowServer to clear the countdown HUD before capturing
             try? await Task.sleep(nanoseconds: 120_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !self.hasActiveModalSession else { return }
             await action()
         }
     }
 
     func startFullScreenCaptureFlow(append: Bool = false) {
+        guard !focusActiveModalIfNeeded() else { return }
         if !append && !confirmBeforeReplacingDocument() {
             return
         }
@@ -519,12 +570,15 @@ final class EditorViewModel: ObservableObject {
     }
 
     private func performFullScreenCaptureFlow(append: Bool) {
+        guard !focusActiveModalIfNeeded() else { return }
         isAppendingCapture = append
         pendingDisplaySnapshots = []
-        Task { [weak self] in
+        activeCaptureTask?.cancel()
+        activeCaptureTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
+                guard !Task.isCancelled, !self.hasActiveModalSession else { return }
                 if snapshots.count <= 1, let only = snapshots.first {
                     self.applyCapturedImage(only.image, isWindow: false, isRegion: false, append: append)
                 } else {
@@ -585,6 +639,7 @@ final class EditorViewModel: ObservableObject {
     }
 
     func startRegionCapture(append: Bool = false) {
+        guard !focusActiveModalIfNeeded() else { return }
         if !append && !confirmBeforeReplacingDocument() {
             return
         }
@@ -642,18 +697,23 @@ final class EditorViewModel: ObservableObject {
     }
 
     private func performRegionCapture(append: Bool) {
+        guard !focusActiveModalIfNeeded() else { return }
         isAppendingCapture = append
+        activeCaptureTask?.cancel()
         overlayCoordinator?.cancelActiveCapture()
-        Task { [weak self] in
+        overlayCoordinator = nil
+        activeCaptureTask = Task { [weak self] in
             guard let self else { return }
             do {
                 // Capture frozen snapshots and own-canvas context BEFORE showing overlay/activating app so open menus stay visible
                 let canvasContext = append ? self.activeCanvasCaptureContextProvider?() : nil
                 let onScreenWindows = append ? Self.snapshotOnScreenNormalWindows() : []
                 let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
+                guard !Task.isCancelled, !self.hasActiveModalSession else { return }
                 let frozenMap = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.display.displayID, $0.image) })
                 let displays = snapshots.map(\.display)
 
+                self.overlayCoordinator?.cancelActiveCapture()
                 self.overlayCoordinator = CaptureOverlayCoordinator()
                 self.overlayCoordinator?.beginRegionCapture(frozenImages: frozenMap) { [weak self] rect, screen in
                     guard let self else { return }
@@ -701,6 +761,7 @@ final class EditorViewModel: ObservableObject {
     }
 
     func startWindowCapture(append: Bool = false) {
+        guard !focusActiveModalIfNeeded() else { return }
         if !append && !confirmBeforeReplacingDocument() {
             return
         }
@@ -711,17 +772,23 @@ final class EditorViewModel: ObservableObject {
     }
 
     private func performWindowCapture(append: Bool) {
+        guard !focusActiveModalIfNeeded() else { return }
         isAppendingCapture = append
+        activeCaptureTask?.cancel()
         overlayCoordinator?.cancelActiveCapture()
-        Task { [weak self] in
+        overlayCoordinator = nil
+        activeCaptureTask = Task { [weak self] in
             guard let self else { return }
             do {
                 // Capture frozen snapshots & window list before showing overlay so floating/system panels stay visible
                 let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
+                guard !Task.isCancelled, !self.hasActiveModalSession else { return }
                 let frozenMap = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.display.displayID, $0.image) })
                 let displays = snapshots.map(\.display)
                 let windows = try await ScreenCaptureService.listWindows()
+                guard !Task.isCancelled, !self.hasActiveModalSession else { return }
 
+                self.overlayCoordinator?.cancelActiveCapture()
                 self.overlayCoordinator = CaptureOverlayCoordinator()
                 self.overlayCoordinator?.beginWindowCapture(windows: windows, frozenImages: frozenMap) { [weak self] selected in
                     guard let self else { return }
@@ -868,6 +935,7 @@ final class EditorViewModel: ObservableObject {
     // MARK: - Import External Image Layer
 
     func importImageLayer(append: Bool = true) {
+        guard !focusActiveModalIfNeeded() else { return }
         if !append && !confirmBeforeReplacingDocument() {
             return
         }
@@ -931,6 +999,7 @@ final class EditorViewModel: ObservableObject {
     }
 
     func importClipboardImage(append: Bool = false) {
+        guard !focusActiveModalIfNeeded() else { return }
         refreshClipboardImageState(force: true)
         guard let image = Self.readPasteboardImage() else {
             showStatus("클립보드에 이미지가 없습니다.")
@@ -1017,9 +1086,11 @@ final class EditorViewModel: ObservableObject {
     }
 
     func selectNewCanvasAreaFromScreen(name: String, dpi: Int) {
+        guard !focusActiveModalIfNeeded() else { return }
         let finalName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "새 캔버스" : name.trimmingCharacters(in: .whitespacesAndNewlines)
         let safeDPI = max(1, min(dpi, 1200))
 
+        activeCaptureTask?.cancel()
         overlayCoordinator?.cancelActiveCapture()
         let coordinator = CaptureOverlayCoordinator()
         overlayCoordinator = coordinator
@@ -1032,6 +1103,13 @@ final class EditorViewModel: ObservableObject {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self else { return }
+            guard !self.hasActiveModalSession else {
+                if wasEditorVisible {
+                    editorWindow?.makeKeyAndOrderFront(nil)
+                }
+                self.overlayCoordinator = nil
+                return
+            }
             coordinator.beginRegionCapture { [weak self] rect, _ in
                 guard let self else { return }
                 self.overlayCoordinator = nil
@@ -1260,6 +1338,7 @@ final class EditorViewModel: ObservableObject {
             pb.setData(pngData, forType: .png)
             copiedLayers.removeAll()
             copiedLayersPasteboardChangeCount = nil
+            refreshClipboardImageState(force: true)
             showStatus("마크 영역을 클립보드에 복사했습니다. (⌘V로 붙여넣기 가능)")
         }
     }
@@ -1273,6 +1352,7 @@ final class EditorViewModel: ObservableObject {
             pb.setData(pngData, forType: .png)
             copiedLayers.removeAll()
             copiedLayersPasteboardChangeCount = nil
+            refreshClipboardImageState(force: true)
         }
         let clippedRect = extracted.rect
         let origin = preferredPasteOrigin(forSize: clippedRect.size)
@@ -2303,14 +2383,17 @@ final class EditorViewModel: ObservableObject {
         }
         if !selectedLayerIDs.isEmpty {
             copiedLayers = document.layers.filter { selectedLayerIDs.contains($0.id) }
-            // Also copy rendered canvas image to system clipboard (PNG preserving transparency)
-            ExportService.copyToClipboard(document: document, settings: settings)
+            if let rendered = CanvasRenderer.renderSelectedLayers(selectedLayerIDs, in: document, scale: 1.0) {
+                ExportService.copyImageToClipboard(rendered)
+                refreshClipboardImageState(force: true)
+            }
             copiedLayersPasteboardChangeCount = NSPasteboard.general.changeCount
             showStatus("선택 개체 \(copiedLayers.count)개가 복사되었습니다.")
         } else {
             copiedLayers.removeAll()
             copiedLayersPasteboardChangeCount = nil
             ExportService.copyToClipboard(document: document, settings: settings)
+            refreshClipboardImageState(force: true)
             showStatus("현재 캔버스가 클립보드에 복사되었습니다.")
         }
     }
@@ -2318,6 +2401,10 @@ final class EditorViewModel: ObservableObject {
     func cutSelectedLayers() {
         guard !selectedLayerIDs.isEmpty else { return }
         copiedLayers = document.layers.filter { selectedLayerIDs.contains($0.id) }
+        if let rendered = CanvasRenderer.renderSelectedLayers(selectedLayerIDs, in: document, scale: 1.0) {
+            ExportService.copyImageToClipboard(rendered)
+            refreshClipboardImageState(force: true)
+        }
         copiedLayersPasteboardChangeCount = NSPasteboard.general.changeCount
         let count = copiedLayers.count
         deleteSelectedLayers()
@@ -2477,6 +2564,39 @@ final class EditorViewModel: ObservableObject {
             showStatus("선택한 개체를 PNG 이미지로 저장했습니다.")
         }
         return saved
+    }
+
+    @discardableResult
+    func registerSelectedLayersAsCustomIcon(layerIDs: Set<UUID>? = nil) -> CustomIconItem? {
+        let targetIDs = layerIDs ?? selectedLayerIDs
+        let selectedLayers = document.layers.filter { targetIDs.contains($0.id) }
+        guard !selectedLayers.isEmpty else {
+            showStatus("등록할 개체가 선택되지 않았습니다.")
+            return nil
+        }
+        let union = selectedLayers.dropFirst().reduce(selectedLayers[0].frame) { $0.union($1.frame) }
+        let renderScale: CGFloat = max(union.width, union.height) <= 1024 ? 2.0 : 1.0
+        guard let rendered = CanvasRenderer.renderSelectedLayers(targetIDs, in: document, scale: renderScale) else {
+            showStatus("선택한 개체를 아이콘으로 변환하지 못했습니다.")
+            return nil
+        }
+
+        let baseName = selectedLayers.count == 1 ? selectedLayers[0].displayName : "선택 개체"
+        let existingNames = Set(iconStore.items.map(\.name))
+        var candidate = baseName
+        var suffix = 2
+        while existingNames.contains(candidate) {
+            candidate = "\(baseName) \(suffix)"
+            suffix += 1
+        }
+
+        guard let item = iconStore.registerIcon(image: rendered, name: candidate) else {
+            showStatus("사용자 아이콘 등록에 실패했습니다.")
+            return nil
+        }
+        activeCustomIconID = item.id
+        showStatus("'\(item.name)'을(를) 사용자 아이콘으로 등록했습니다.")
+        return item
     }
 
     // MARK: - Project Save / Load (.dami)

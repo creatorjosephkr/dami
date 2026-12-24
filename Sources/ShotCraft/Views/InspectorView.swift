@@ -30,6 +30,9 @@ struct InspectorView: View {
                     if viewModel.selectedTool == .stamp {
                         stampToolInspectorSection
                         Divider()
+                    } else if viewModel.selectedTool == .rectangle || viewModel.selectedTool == .ellipse {
+                        shapeToolInspectorSection
+                        Divider()
                     } else if viewModel.selectedTool == .marquee {
                         marqueeToolInspectorSection
                         Divider()
@@ -164,23 +167,95 @@ struct InspectorView: View {
         }
     }
 
+    private var shapeToolInspectorSection: some View {
+        let isRect = viewModel.selectedTool == .rectangle
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(isRect ? "사각형 기본 속성" : "원형 기본 속성")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+
+            Toggle("선 사용", isOn: Binding(
+                get: { viewModel.activeShapeStrokeEnabled },
+                set: { val in
+                    viewModel.activeShapeStrokeEnabled = val
+                    if !val && !viewModel.activeShapeFillEnabled {
+                        viewModel.activeShapeFillEnabled = true
+                    }
+                }
+            ))
+            if viewModel.activeShapeStrokeEnabled {
+                colorRow("선 색상", color: viewModel.activeShapeColor) { c in
+                    viewModel.activeShapeColor = c
+                }
+                sliderRow("선 두께", value: viewModel.activeShapeWidth, range: 1...24) { v in
+                    viewModel.activeShapeWidth = v
+                }
+                Toggle("점선", isOn: $viewModel.activeShapeIsDashed)
+            }
+
+            Toggle("면 채우기", isOn: Binding(
+                get: { viewModel.activeShapeFillEnabled },
+                set: { val in
+                    viewModel.activeShapeFillEnabled = val
+                    if !val && !viewModel.activeShapeStrokeEnabled {
+                        viewModel.activeShapeStrokeEnabled = true
+                    }
+                }
+            ))
+            if viewModel.activeShapeFillEnabled {
+                colorRow("면 색상", color: viewModel.activeShapeFillColor) { c in
+                    viewModel.activeShapeFillColor = c
+                }
+                sliderRow("면 투명도", value: viewModel.activeShapeFillOpacity, range: 0...1) { v in
+                    viewModel.activeShapeFillOpacity = v
+                }
+            }
+
+            if isRect {
+                sliderRow("모서리 라운드", value: viewModel.activeShapeCornerRadius, range: 0...60) { v in
+                    viewModel.activeShapeCornerRadius = v
+                }
+            }
+
+            shadowEditor("그림자", shadow: viewModel.activeShapeShadow) { s in
+                viewModel.activeShapeShadow = s
+            }
+        }
+    }
+
     private func shapeInspector(id: UUID, props: ShapeProperties) -> some View {
         let sameCount = selectedMatchingCount(for: id)
+        let supportsFill = props.kind == .rectangle || props.kind == .ellipse
         return VStack(alignment: .leading, spacing: 8) {
             Text(sameCount > 1 ? "도형 속성 (\(sameCount)개 일괄 적용)" : "도형 속성")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
 
-            colorRow("선 색상", color: props.strokeColor) { c in
-                updateShape(id: id) { $0.strokeColor = c }
+            if supportsFill {
+                Toggle("선 사용", isOn: Binding(
+                    get: { props.strokeEnabled },
+                    set: { val in
+                        updateShape(id: id) {
+                            $0.strokeEnabled = val
+                            if !val && !$0.fillEnabled {
+                                $0.fillEnabled = true
+                            }
+                        }
+                    }
+                ))
             }
-            sliderRow("선 두께", value: props.strokeWidth, range: 1...24) { v in
-                updateShape(id: id) { $0.strokeWidth = v }
+            if !supportsFill || props.strokeEnabled {
+                colorRow("선 색상", color: props.strokeColor) { c in
+                    updateShape(id: id) { $0.strokeColor = c }
+                }
+                sliderRow("선 두께", value: props.strokeWidth, range: 1...24) { v in
+                    updateShape(id: id) { $0.strokeWidth = v }
+                }
+                Toggle("점선", isOn: Binding(
+                    get: { props.isDashed },
+                    set: { val in updateShape(id: id) { $0.isDashed = val } }
+                ))
             }
-            Toggle("점선", isOn: Binding(
-                get: { props.isDashed },
-                set: { val in updateShape(id: id) { $0.isDashed = val } }
-            ))
             if props.kind == .line || props.kind == .polyline || props.kind == .arrow || props.kind == .curvedArrow {
                 Picker("시작 모양", selection: Binding(
                     get: { props.arrowStartStyle },
@@ -235,7 +310,14 @@ struct InspectorView: View {
             if props.kind == .rectangle || props.kind == .ellipse {
                 Toggle("면 채우기", isOn: Binding(
                     get: { props.fillEnabled },
-                    set: { val in updateShape(id: id) { $0.fillEnabled = val } }
+                    set: { val in
+                        updateShape(id: id) {
+                            $0.fillEnabled = val
+                            if !val && !$0.strokeEnabled {
+                                $0.strokeEnabled = true
+                            }
+                        }
+                    }
                 ))
                 if props.fillEnabled {
                     colorRow("면 색상", color: props.fillColor) { c in
@@ -324,6 +406,7 @@ struct InspectorView: View {
             Toggle("배경 박스", isOn: Binding(get: { props.backgroundEnabled }, set: { v in updateText(id: id) { $0.backgroundEnabled = v } }))
             if props.backgroundEnabled {
                 colorRow("박스 색", color: props.backgroundColor) { c in updateText(id: id) { $0.backgroundColor = c } }
+                sliderRow("박스 투명도", value: props.backgroundOpacity, range: 0...1) { v in updateText(id: id) { $0.backgroundOpacity = v } }
                 sliderRow("박스 라운드", value: props.backgroundCornerRadius, range: 0...40) { v in updateText(id: id) { $0.backgroundCornerRadius = v } }
                 sliderRow("여백", value: props.backgroundPadding, range: 0...30) { v in updateText(id: id) { $0.backgroundPadding = v } }
 
@@ -386,9 +469,18 @@ struct InspectorView: View {
                     }
                 }
             }
-            colorRow("배경 색", color: props.color) { c in
-                viewModel.activeStampColor = c
-                viewModel.updateSelectedStamps { _, p in p.color = c }
+            Toggle("배경", isOn: Binding(
+                get: { props.backgroundEnabled },
+                set: { v in
+                    viewModel.activeStampBackgroundEnabled = v
+                    viewModel.updateSelectedStamps { _, p in p.backgroundEnabled = v }
+                }
+            ))
+            if props.backgroundEnabled || props.kind == .pin || (props.kind == .arrowRight && props.arrowStyle != .circleBadge) {
+                colorRow("배경 색", color: props.color) { c in
+                    viewModel.activeStampColor = c
+                    viewModel.updateSelectedStamps { _, p in p.color = c }
+                }
             }
             colorRow("문자 색", color: props.textColor) { c in
                 viewModel.activeStampTextColor = c
@@ -413,8 +505,11 @@ struct InspectorView: View {
                     viewModel.activeArrowStampStyle = style
                 }
             }
-            colorRow("배경 색", color: viewModel.activeStampColor) { c in
-                viewModel.activeStampColor = c
+            Toggle("배경", isOn: $viewModel.activeStampBackgroundEnabled)
+            if viewModel.activeStampBackgroundEnabled || viewModel.activeStampKind == .pin || (viewModel.activeStampKind == .arrowRight && viewModel.activeArrowStampStyle != .circleBadge) {
+                colorRow("배경 색", color: viewModel.activeStampColor) { c in
+                    viewModel.activeStampColor = c
+                }
             }
             colorRow("문자 색", color: viewModel.activeStampTextColor) { c in
                 viewModel.activeStampTextColor = c
@@ -739,6 +834,26 @@ struct InspectorView: View {
             sliderRow("회전", value: layer.rotation, range: -180...180) { v in
                 viewModel.updateSelectedLayers { $0.rotation = v }
             }
+
+            Divider()
+                .padding(.vertical, 2)
+
+            Button {
+                viewModel.registerSelectedLayersAsCustomIcon()
+            } label: {
+                Label("사용자 아이콘으로 등록", systemImage: "star.square.on.square")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background(theme.accent.opacity(0.14))
+                    .foregroundColor(theme.accent)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(theme.accent.opacity(0.45), lineWidth: 1)
+                    )
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .help("선택한 개체를 사용자 아이콘 목록에 등록합니다")
         }
     }
 

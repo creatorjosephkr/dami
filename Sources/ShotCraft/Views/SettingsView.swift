@@ -298,6 +298,20 @@ struct SettingsView: View {
                     }
                 }
             }
+            .background(ScreenRectDropZoneTracker(zoneID: "settingsCustomIcons"))
+            .overlay(
+                Group {
+                    if iconStore.isCanvasDragHoveringDropZone {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(theme.accent.opacity(0.14))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(theme.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                            )
+                            .allowsHitTesting(false)
+                    }
+                }
+            )
         }
     }
 

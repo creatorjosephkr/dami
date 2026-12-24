@@ -8,6 +8,7 @@ final class CaptureOverlayCoordinator {
     private var hasPushedCursor = false
     private var localKeyMonitor: Any?
     private var globalKeyMonitor: Any?
+    private var resignActiveObserver: NSObjectProtocol?
 
     deinit {
         removeEscapeMonitors()
@@ -123,6 +124,13 @@ final class CaptureOverlayCoordinator {
         frozenImages: [CGDirectDisplayID: NSImage] = [:],
         completion: @escaping (CGRect?, NSScreen?) -> Void
     ) {
+        guard NSApp.modalWindow == nil else {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.modalWindow?.makeKeyAndOrderFront(nil)
+            NSSound.beep()
+            completion(nil, nil)
+            return
+        }
         self.regionCompletion = completion
         dismissAll()
 
@@ -145,7 +153,7 @@ final class CaptureOverlayCoordinator {
             hasPushedCursor = true
         }
         NSApp.activate(ignoringOtherApps: true)
-        installEscapeMonitors()
+        installEscapeMonitors(cancelOnResignActive: true)
     }
 
     func beginWindowCapture(
@@ -154,6 +162,13 @@ final class CaptureOverlayCoordinator {
         frozenImages: [CGDirectDisplayID: NSImage] = [:],
         completion: @escaping (CapturedWindowInfo?) -> Void
     ) {
+        guard NSApp.modalWindow == nil else {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.modalWindow?.makeKeyAndOrderFront(nil)
+            NSSound.beep()
+            completion(nil)
+            return
+        }
         self.windowCompletion = completion
         dismissAll()
 
@@ -181,7 +196,7 @@ final class CaptureOverlayCoordinator {
             Self.cameraCursor.push()
             hasPushedCursor = true
         }
-        installEscapeMonitors()
+        installEscapeMonitors(cancelOnResignActive: false)
     }
 
     func cancelActiveCapture() {
@@ -194,7 +209,7 @@ final class CaptureOverlayCoordinator {
         windowCb?(nil)
     }
 
-    private func installEscapeMonitors() {
+    private func installEscapeMonitors(cancelOnResignActive: Bool = false) {
         removeEscapeMonitors()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // ESC
@@ -210,6 +225,15 @@ final class CaptureOverlayCoordinator {
                 }
             }
         }
+        if cancelOnResignActive {
+            resignActiveObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: NSApp,
+                queue: .main
+            ) { [weak self] _ in
+                self?.cancelActiveCapture()
+            }
+        }
     }
 
     private func removeEscapeMonitors() {
@@ -220,6 +244,10 @@ final class CaptureOverlayCoordinator {
         if let monitor = globalKeyMonitor {
             NSEvent.removeMonitor(monitor)
             globalKeyMonitor = nil
+        }
+        if let observer = resignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignActiveObserver = nil
         }
     }
 
@@ -247,7 +275,7 @@ private class OverlayBaseWindow: NSWindow {
             backing: .buffered,
             defer: false
         )
-        self.level = .screenSaver
+        self.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
@@ -419,6 +447,10 @@ private final class RegionSelectionView: NSView {
             onFinish(nil, nil)
         }
     }
+
+    override func cancelOperation(_ sender: Any?) {
+        onFinish(nil, nil)
+    }
 }
 
 private final class WindowPickerOverlayWindow: OverlayBaseWindow {
@@ -575,5 +607,9 @@ private final class WindowPickerView: NSView {
         if event.keyCode == 53 {
             onFinish(nil)
         }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onFinish(nil)
     }
 }

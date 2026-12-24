@@ -6,11 +6,30 @@ final class CustomIconStore: ObservableObject {
     static let shared = CustomIconStore()
 
     @Published private(set) var items: [CustomIconItem] = []
+    @Published var isCanvasDragHoveringDropZone: Bool = false
 
     private let fileManager = FileManager.default
     private let baseDirectory: URL
     private let indexURL: URL
     private var imageCache: [UUID: NSImage] = [:]
+    private var dropZoneProviders: [String: () -> CGRect?] = [:]
+
+    func registerDropZone(id: String, provider: @escaping () -> CGRect?) {
+        dropZoneProviders[id] = provider
+    }
+
+    func unregisterDropZone(id: String) {
+        dropZoneProviders.removeValue(forKey: id)
+    }
+
+    func isPointInDropZone(_ screenPoint: NSPoint) -> Bool {
+        for provider in dropZoneProviders.values {
+            if let rect = provider(), rect.contains(screenPoint) {
+                return true
+            }
+        }
+        return false
+    }
 
     private init() {
         let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -153,6 +172,33 @@ final class CustomIconStore: ObservableObject {
         saveIndex()
         imageCache[id] = img
         return item
+    }
+
+    @discardableResult
+    func registerIcon(image: NSImage, name: String) -> CustomIconItem? {
+        guard let pngData = CanvasRenderer.encodeImage(image, format: .png), !pngData.isEmpty else {
+            return nil
+        }
+        let id = UUID()
+        let fileName = "\(id.uuidString).png"
+        guard let destinationURL = safeFileURL(for: fileName) else { return nil }
+        do {
+            try pngData.write(to: destinationURL, options: .atomic)
+            guard let loaded = NSImage(contentsOf: destinationURL), loaded.size.width > 0, loaded.size.height > 0 else {
+                try? fileManager.removeItem(at: destinationURL)
+                return nil
+            }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalName = trimmed.isEmpty ? "사용자 아이콘" : trimmed
+            let item = CustomIconItem(id: id, name: finalName, fileName: fileName, format: .png)
+            items.append(item)
+            saveIndex()
+            imageCache[id] = loaded
+            return item
+        } catch {
+            try? fileManager.removeItem(at: destinationURL)
+            return nil
+        }
     }
 
     func renameIcon(id: UUID, newName: String) {
