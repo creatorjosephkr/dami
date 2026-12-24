@@ -43,6 +43,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         viewModel.onRequestShowEditor = { [weak self] in
             self?.openEditorWindow()
         }
+        viewModel.onRequestHideEditorForCapture = { [weak self] in
+            self?.hideEditorWindowForCapture() ?? false
+        }
+        viewModel.onRequestRestoreEditorAfterCapture = { [weak self] in
+            self?.restoreEditorWindowAfterCapture()
+        }
         viewModel.onRequestShowOpenProject = { [weak self] in
             self?.openProjectWindow()
         }
@@ -433,7 +439,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         }
     }
 
+    func hideEditorWindowForCapture() -> Bool {
+        guard let existing = editorWindow, existing.isVisible, !existing.isMiniaturized else {
+            return false
+        }
+        viewModel.isEditorWindowVisible = false
+        existing.orderOut(nil)
+        return true
+    }
+
+    func restoreEditorWindowAfterCapture() {
+        guard let existing = editorWindow else { return }
+        viewModel.isEditorWindowVisible = true
+        existing.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func openEditorWindow() {
+        viewModel.clearHiddenEditorForCaptureState()
         if let existing = editorWindow {
             let wasVisible = existing.isVisible && viewModel.isEditorWindowVisible
             viewModel.isEditorWindowVisible = true

@@ -261,9 +261,12 @@ final class EditorViewModel: ObservableObject {
     private var overlayCoordinator: CaptureOverlayCoordinator?
     private var activeCaptureTask: Task<Void, Never>?
     private var isModalConfirmationActive: Bool = false
+    private var didHideEditorForCapture: Bool = false
     let settings = AppSettings.shared
     let iconStore = CustomIconStore.shared
     var onRequestShowEditor: (() -> Void)?
+    var onRequestHideEditorForCapture: (() -> Bool)?
+    var onRequestRestoreEditorAfterCapture: (() -> Void)?
     var onRequestShowOpenProject: (() -> Void)?
     var onProjectURLChanged: ((URL?) -> Void)?
     var activeCanvasCaptureContextProvider: (() -> ActiveCanvasCaptureContext?)?
@@ -381,12 +384,47 @@ final class EditorViewModel: ObservableObject {
         return true
     }
 
-    func cancelActiveCaptureFlow() {
-        cancelCountdown()
+    func clearHiddenEditorForCaptureState() {
+        didHideEditorForCapture = false
+    }
+
+    @discardableResult
+    private func hideEditorWindowForCaptureIfNeeded() -> Bool {
+        if didHideEditorForCapture {
+            return true
+        }
+        let hidden = onRequestHideEditorForCapture?() ?? false
+        if hidden {
+            didHideEditorForCapture = true
+        }
+        return hidden
+    }
+
+    private func restoreEditorWindowAfterCaptureIfNeeded() {
+        guard didHideEditorForCapture else { return }
+        didHideEditorForCapture = false
+        onRequestRestoreEditorAfterCapture?()
+    }
+
+    func cancelActiveCaptureFlow(restoreEditor: Bool = true) {
+        let shouldRestore = restoreEditor
+        if !shouldRestore {
+            let wasHidden = didHideEditorForCapture
+            didHideEditorForCapture = false
+            cancelCountdown(restoreEditor: false)
+            activeCaptureTask?.cancel()
+            activeCaptureTask = nil
+            overlayCoordinator?.cancelActiveCapture()
+            overlayCoordinator = nil
+            didHideEditorForCapture = wasHidden
+            return
+        }
+        cancelCountdown(restoreEditor: true)
         activeCaptureTask?.cancel()
         activeCaptureTask = nil
         overlayCoordinator?.cancelActiveCapture()
         overlayCoordinator = nil
+        restoreEditorWindowAfterCaptureIfNeeded()
     }
 
     func confirmBeforeReplacingDocument() -> Bool {
@@ -509,24 +547,36 @@ final class EditorViewModel: ObservableObject {
 
     // MARK: - Capture Actions
 
-    func cancelCountdown() {
+    func cancelCountdown(restoreEditor: Bool = true) {
+        let hadCountdown = countdownTask != nil || countdownOverlay != nil || countdownRemaining != nil
         countdownTask?.cancel()
         countdownTask = nil
         countdownRemaining = nil
         countdownOverlay?.dismiss()
         countdownOverlay = nil
+        if restoreEditor && hadCountdown {
+            restoreEditorWindowAfterCaptureIfNeeded()
+        }
     }
 
     private func runAfterDelay(
         seconds: Int,
         label: String,
         on screen: NSScreen? = nil,
+        preCaptureDelayNanoseconds: UInt64 = 0,
         action: @escaping @MainActor () async -> Void
     ) {
-        cancelCountdown()
+        cancelCountdown(restoreEditor: false)
 
         guard seconds > 0 else {
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
+                if preCaptureDelayNanoseconds > 0 {
+                    try? await Task.sleep(nanoseconds: preCaptureDelayNanoseconds)
+                }
+                guard let self, !self.hasActiveModalSession else {
+                    self?.restoreEditorWindowAfterCaptureIfNeeded()
+                    return
+                }
                 await action()
             }
             return
@@ -553,7 +603,12 @@ final class EditorViewModel: ObservableObject {
             self.countdownTask = nil
             // Allow WindowServer to clear the countdown HUD before capturing
             try? await Task.sleep(nanoseconds: 120_000_000)
-            guard !Task.isCancelled, !self.hasActiveModalSession else { return }
+            guard !Task.isCancelled, !self.hasActiveModalSession else {
+                if !Task.isCancelled {
+                    self.restoreEditorWindowAfterCaptureIfNeeded()
+                }
+                return
+            }
             await action()
         }
     }
@@ -563,14 +618,28 @@ final class EditorViewModel: ObservableObject {
         if !append && !confirmBeforeReplacingDocument() {
             return
         }
+        let didHideEditor: Bool
+        if !append {
+            cancelActiveCaptureFlow(restoreEditor: false)
+            didHideEditor = hideEditorWindowForCaptureIfNeeded()
+        } else {
+            didHideEditor = false
+        }
         let delay = captureDelay.rawValue
-        runAfterDelay(seconds: delay, label: "전체 화면 캡처") { [weak self] in
+        runAfterDelay(
+            seconds: delay,
+            label: "전체 화면 캡처",
+            preCaptureDelayNanoseconds: (delay == 0 && didHideEditor) ? 150_000_000 : 0
+        ) { [weak self] in
             self?.performFullScreenCaptureFlow(append: append)
         }
     }
 
     private func performFullScreenCaptureFlow(append: Bool) {
-        guard !focusActiveModalIfNeeded() else { return }
+        guard !focusActiveModalIfNeeded() else {
+            restoreEditorWindowAfterCaptureIfNeeded()
+            return
+        }
         isAppendingCapture = append
         pendingDisplaySnapshots = []
         activeCaptureTask?.cancel()
@@ -578,17 +647,24 @@ final class EditorViewModel: ObservableObject {
             guard let self else { return }
             do {
                 let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
-                guard !Task.isCancelled, !self.hasActiveModalSession else { return }
+                guard !Task.isCancelled, !self.hasActiveModalSession else {
+                    if !Task.isCancelled {
+                        self.restoreEditorWindowAfterCaptureIfNeeded()
+                    }
+                    return
+                }
                 if snapshots.count <= 1, let only = snapshots.first {
                     self.applyCapturedImage(only.image, isWindow: false, isRegion: false, append: append)
                 } else {
                     self.pendingDisplaySnapshots = snapshots
                     self.availableDisplays = snapshots.map(\.display)
                     self.showDisplayPicker = true
+                    self.clearHiddenEditorForCaptureState()
                     self.onRequestShowEditor?()
                     NSApp.activate(ignoringOtherApps: true)
                 }
             } catch {
+                self.restoreEditorWindowAfterCaptureIfNeeded()
                 self.showStatus(error.localizedDescription)
             }
         }
@@ -643,8 +719,19 @@ final class EditorViewModel: ObservableObject {
         if !append && !confirmBeforeReplacingDocument() {
             return
         }
+        let didHideEditor: Bool
+        if !append {
+            cancelActiveCaptureFlow(restoreEditor: false)
+            didHideEditor = hideEditorWindowForCaptureIfNeeded()
+        } else {
+            didHideEditor = false
+        }
         let delay = captureDelay.rawValue
-        runAfterDelay(seconds: delay, label: "영역 캡처") { [weak self] in
+        runAfterDelay(
+            seconds: delay,
+            label: "영역 캡처",
+            preCaptureDelayNanoseconds: (delay == 0 && didHideEditor) ? 150_000_000 : 0
+        ) { [weak self] in
             self?.performRegionCapture(append: append)
         }
     }
@@ -697,7 +784,10 @@ final class EditorViewModel: ObservableObject {
     }
 
     private func performRegionCapture(append: Bool) {
-        guard !focusActiveModalIfNeeded() else { return }
+        guard !focusActiveModalIfNeeded() else {
+            restoreEditorWindowAfterCaptureIfNeeded()
+            return
+        }
         isAppendingCapture = append
         activeCaptureTask?.cancel()
         overlayCoordinator?.cancelActiveCapture()
@@ -709,7 +799,12 @@ final class EditorViewModel: ObservableObject {
                 let canvasContext = append ? self.activeCanvasCaptureContextProvider?() : nil
                 let onScreenWindows = append ? Self.snapshotOnScreenNormalWindows() : []
                 let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
-                guard !Task.isCancelled, !self.hasActiveModalSession else { return }
+                guard !Task.isCancelled, !self.hasActiveModalSession else {
+                    if !Task.isCancelled {
+                        self.restoreEditorWindowAfterCaptureIfNeeded()
+                    }
+                    return
+                }
                 let frozenMap = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.display.displayID, $0.image) })
                 let displays = snapshots.map(\.display)
 
@@ -718,7 +813,10 @@ final class EditorViewModel: ObservableObject {
                 self.overlayCoordinator?.beginRegionCapture(frozenImages: frozenMap) { [weak self] rect, screen in
                     guard let self else { return }
                     self.overlayCoordinator = nil
-                    guard let rect else { return }
+                    guard let rect else {
+                        self.restoreEditorWindowAfterCaptureIfNeeded()
+                        return
+                    }
                     do {
                         let targetDisplay = self.findDisplay(for: screen, in: displays) ?? displays.first
                         guard let display = targetDisplay else { throw CaptureError.noDisplayFound }
@@ -746,15 +844,18 @@ final class EditorViewModel: ObservableObject {
                                     ) : nil
                                     self.applyCapturedImage(img, isWindow: false, isRegion: true, append: append, preferredLogicalSize: preferredSize)
                                 } catch {
+                                    self.restoreEditorWindowAfterCaptureIfNeeded()
                                     self.showStatus(error.localizedDescription)
                                 }
                             }
                         }
                     } catch {
+                        self.restoreEditorWindowAfterCaptureIfNeeded()
                         self.showStatus(error.localizedDescription)
                     }
                 }
             } catch {
+                self.restoreEditorWindowAfterCaptureIfNeeded()
                 self.showStatus(error.localizedDescription)
             }
         }
@@ -765,14 +866,28 @@ final class EditorViewModel: ObservableObject {
         if !append && !confirmBeforeReplacingDocument() {
             return
         }
+        let didHideEditor: Bool
+        if !append {
+            cancelActiveCaptureFlow(restoreEditor: false)
+            didHideEditor = hideEditorWindowForCaptureIfNeeded()
+        } else {
+            didHideEditor = false
+        }
         let delay = captureDelay.rawValue
-        runAfterDelay(seconds: delay, label: "창 캡처") { [weak self] in
+        runAfterDelay(
+            seconds: delay,
+            label: "창 캡처",
+            preCaptureDelayNanoseconds: (delay == 0 && didHideEditor) ? 150_000_000 : 0
+        ) { [weak self] in
             self?.performWindowCapture(append: append)
         }
     }
 
     private func performWindowCapture(append: Bool) {
-        guard !focusActiveModalIfNeeded() else { return }
+        guard !focusActiveModalIfNeeded() else {
+            restoreEditorWindowAfterCaptureIfNeeded()
+            return
+        }
         isAppendingCapture = append
         activeCaptureTask?.cancel()
         overlayCoordinator?.cancelActiveCapture()
@@ -782,18 +897,31 @@ final class EditorViewModel: ObservableObject {
             do {
                 // Capture frozen snapshots & window list before showing overlay so floating/system panels stay visible
                 let snapshots = try await ScreenCaptureService.captureAllDisplaySnapshots()
-                guard !Task.isCancelled, !self.hasActiveModalSession else { return }
+                guard !Task.isCancelled, !self.hasActiveModalSession else {
+                    if !Task.isCancelled {
+                        self.restoreEditorWindowAfterCaptureIfNeeded()
+                    }
+                    return
+                }
                 let frozenMap = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.display.displayID, $0.image) })
                 let displays = snapshots.map(\.display)
                 let windows = try await ScreenCaptureService.listWindows()
-                guard !Task.isCancelled, !self.hasActiveModalSession else { return }
+                guard !Task.isCancelled, !self.hasActiveModalSession else {
+                    if !Task.isCancelled {
+                        self.restoreEditorWindowAfterCaptureIfNeeded()
+                    }
+                    return
+                }
 
                 self.overlayCoordinator?.cancelActiveCapture()
                 self.overlayCoordinator = CaptureOverlayCoordinator()
                 self.overlayCoordinator?.beginWindowCapture(windows: windows, frozenImages: frozenMap) { [weak self] selected in
                     guard let self else { return }
                     self.overlayCoordinator = nil
-                    guard let selected else { return }
+                    guard let selected else {
+                        self.restoreEditorWindowAfterCaptureIfNeeded()
+                        return
+                    }
                     Task { [weak self] in
                         guard let self else { return }
                         let fallbackFromSnapshot: () -> Bool = {
@@ -821,6 +949,7 @@ final class EditorViewModel: ObservableObject {
 
                         guard selected.scWindow != nil else {
                             if !fallbackFromSnapshot() {
+                                self.restoreEditorWindowAfterCaptureIfNeeded()
                                 self.showStatus(CaptureError.captureFailed("창 이미지를 가져올 수 없습니다.").localizedDescription)
                             }
                             return
@@ -839,12 +968,14 @@ final class EditorViewModel: ObservableObject {
                         } catch {
                             // Fallback to cropping from the frozen snapshot if window capture fails (e.g. transient or Intel SCK window failure).
                             if !fallbackFromSnapshot() {
+                                self.restoreEditorWindowAfterCaptureIfNeeded()
                                 self.showStatus(error.localizedDescription)
                             }
                         }
                     }
                 }
             } catch {
+                self.restoreEditorWindowAfterCaptureIfNeeded()
                 self.showStatus(error.localizedDescription)
             }
         }
@@ -928,6 +1059,7 @@ final class EditorViewModel: ObservableObject {
             showStatus("캡처 완료\(settings.model.autoCopyToClipboard ? " · 클립보드 복사됨" : "")")
         }
 
+        clearHiddenEditorForCaptureState()
         onRequestShowEditor?()
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -994,6 +1126,7 @@ final class EditorViewModel: ObservableObject {
             selectedTool = .select
             showStatus("이미지를 캔버스에 추가했습니다.")
         }
+        clearHiddenEditorForCaptureState()
         onRequestShowEditor?()
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1041,6 +1174,7 @@ final class EditorViewModel: ObservableObject {
             centerCanvasTrigger += 1
             showStatus("클립보드 이미지로 캔버스를 만들었습니다.")
         }
+        clearHiddenEditorForCaptureState()
         onRequestShowEditor?()
         NSApp.activate(ignoringOtherApps: true)
     }
