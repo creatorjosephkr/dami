@@ -8,6 +8,7 @@ final class UpdateChecker: ObservableObject {
     static let repoOwner = "creatorjosephkr"
     static let repoName = "dami"
     static let releasesPageURL = URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases/latest")!
+    static let blogDownloadURL = URL(string: "https://blog.naver.com/josephk1010/224525763842")!
     private static let latestAPIURL = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest")!
 
     @Published var isChecking = false
@@ -94,11 +95,18 @@ final class UpdateChecker: ObservableObject {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "담이 (Dami) v\(version) 업데이트 가능"
-        alert.informativeText = "현재 버전: v\(currentVersion)\n최신 버전: v\(version)\n\nGitHub 릴리즈 페이지에서 새 버전을 내려받으시겠습니까?"
-        alert.addButton(withTitle: "다운로드 페이지 열기")
-        alert.addButton(withTitle: "나중에")
-        if alert.runModal() == .alertFirstButtonReturn {
+        alert.informativeText = "현재 버전: v\(currentVersion)\n최신 버전: v\(version)\n\n원하는 경로에서 새 버전을 내려받으실 수 있습니다."
+        alert.addButton(withTitle: "개발자 블로그에서 다운로드 하기")
+        alert.addButton(withTitle: "깃허브 저장소에서 다운로드 하기")
+        let laterButton = alert.addButton(withTitle: "나중에")
+        laterButton.keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            NSWorkspace.shared.open(Self.blogDownloadURL)
+        case .alertSecondButtonReturn:
             NSWorkspace.shared.open(url)
+        default:
+            break
         }
     }
 
