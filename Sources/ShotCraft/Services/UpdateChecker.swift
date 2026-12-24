@@ -103,8 +103,10 @@ final class UpdateChecker: ObservableObject {
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             NSWorkspace.shared.open(Self.blogDownloadURL)
+            NSApp.terminate(nil)
         case .alertSecondButtonReturn:
             NSWorkspace.shared.open(url)
+            NSApp.terminate(nil)
         default:
             break
         }
