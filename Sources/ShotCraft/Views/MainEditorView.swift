@@ -326,7 +326,7 @@ struct MainEditorView: View {
     }
 
     private var topToolbar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             // Sponsor button (leftmost before Capture menu)
             Button {
                 showSponsorSheet = true
@@ -424,7 +424,7 @@ struct MainEditorView: View {
                                 .font(.system(size: 18, weight: .medium))
                         }
                     }
-                    .frame(width: 34, height: 32)
+                    .frame(width: 30, height: 32)
                     .background(viewModel.selectedTool == tool ? Color.accentColor.opacity(0.22) : Color.clear)
                     .cornerRadius(6)
                 }
@@ -582,11 +582,13 @@ struct MainEditorView: View {
                     viewModel.centerCanvasTrigger += 1
                 }
                 .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
                 .padding(.horizontal, 8)
                 .frame(height: 32)
                 .background(theme.buttonBackground)
                 .cornerRadius(6)
                 .buttonStyle(.plain)
+                .fixedSize()
                 .help("현재 캔버스 영역에 맞춰 배율 조정")
             }
 
@@ -705,6 +707,23 @@ struct MainEditorView: View {
             .buttonStyle(.plain)
             .fixedSize()
             .keyboardShortcut("s", modifiers: .command)
+
+            Button {
+                viewModel.printDocument()
+            } label: {
+                Label("인쇄", systemImage: "printer")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(theme.buttonBackground)
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .disabled(!viewModel.hasContent)
+            .keyboardShortcut("p", modifiers: .command)
+            .help("현재 캔버스 인쇄 (⌘P)")
 
             Button {
                 if let editor = NSApp.windows.first(where: { $0.title.contains("Screen Shot") }) {

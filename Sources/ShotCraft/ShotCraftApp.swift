@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     private var globalFlagsMonitor: Any?
     private var isShiftSizeTransition: Bool = false
     var barWindow: NSWindow?
+    @Published var isCaptureBarVisible: Bool = false
 
     private enum BarHorizontalAnchor {
         case leading
@@ -38,6 +39,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     var toolsHelpWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let currentPID = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != currentPID && !$0.isTerminated }
+            if let existing = others.first {
+                existing.activate(options: [.activateAllWindows])
+                NSApp.terminate(nil)
+                return
+            }
+        }
         NSApp.setActivationPolicy(.regular)
         _ = EmbeddedFontManager.shared
         viewModel.onRequestShowEditor = { [weak self] in
@@ -57,7 +68,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         }
         installModifierKeyMonitors()
         installGlobalCaptureHotKeys()
-        showCaptureBar()
+        let launchMode = AppSettings.shared.model.floatingBarLaunchMode
+        if launchMode != .hidden {
+            showCaptureBar(launchMode: launchMode)
+        } else {
+            isCaptureBarVisible = false
+        }
         UpdateChecker.shared.checkForUpdates(silent: true)
     }
 
@@ -135,9 +151,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         return true
     }
 
-    func showCaptureBar() {
+    func hideCaptureBar() {
+        barShrinkWorkItem?.cancel()
+        barShrinkWorkItem = nil
+        barExpandFinalizeWorkItem?.cancel()
+        barExpandFinalizeWorkItem = nil
+        barDockWorkItem?.cancel()
+        barDockWorkItem = nil
+        barFollowWorkItem?.cancel()
+        barFollowWorkItem = nil
+        barWindow?.orderOut(nil)
+        isCaptureBarVisible = false
+    }
+
+    func showCaptureBar(launchMode: FloatingBarLaunchMode? = nil) {
         if let existing = barWindow {
             existing.makeKeyAndOrderFront(nil)
+            isCaptureBarVisible = true
             NSApp.activate(ignoringOtherApps: true)
             return
         }
@@ -164,7 +194,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
         let savedModel = AppSettings.shared.model
         let isPinned = savedModel.floatingBarPinned
-        let initialExpanded = isPinned ? savedModel.floatingBarPinnedExpanded : false
+        let initialExpanded: Bool
+        let shouldAutoExpand: Bool
+        if let launchMode {
+            switch launchMode {
+            case .expanded:
+                initialExpanded = isPinned ? true : false
+                shouldAutoExpand = !isPinned
+            case .collapsed:
+                initialExpanded = false
+                shouldAutoExpand = false
+            case .hidden:
+                return
+            }
+        } else {
+            initialExpanded = isPinned ? savedModel.floatingBarPinnedExpanded : false
+            shouldAutoExpand = !isPinned
+        }
 
         barState.isPinned = isPinned
         barState.isExpanded = initialExpanded
@@ -173,6 +219,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         }
         barState.onPinToggleRequested = { [weak self] in
             self?.toggleCaptureBarPinned()
+        }
+        barState.onHideRequested = { [weak self] in
+            self?.hideCaptureBar()
         }
         barState.onCardSizeChanged = { [weak self] size in
             self?.handleCaptureBarCardSizeChanged(size)
@@ -242,12 +291,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
 
         barWindow = window
         window.makeKeyAndOrderFront(nil)
+        isCaptureBarVisible = true
         NSApp.activate(ignoringOtherApps: true)
 
-        if !isPinned {
+        if shouldAutoExpand {
             // Smoothly expand from collapsed state on initial app launch
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
-                guard let self, self.barWindow != nil, !self.barState.isPinned, !self.barState.isExpanded else { return }
+                guard let self,
+                      self.barWindow != nil,
+                      self.isCaptureBarVisible,
+                      !self.barState.isPinned,
+                      !self.barState.isExpanded else { return }
                 self.setCaptureBarExpanded(true, animated: true)
             }
         }
@@ -705,7 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "담이 (Dami)",
-            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.1",
+            .applicationVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.4.0",
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)
@@ -902,9 +956,7 @@ struct ShotCraftApp: App {
             Button("에디터 창 열기") {
                 appDelegate.openEditorWindow()
             }
-            Button("캡처 바 열기") {
-                appDelegate.showCaptureBar()
-            }
+            CaptureBarMenuButton(appDelegate: appDelegate)
             Button("설정...") {
                 appDelegate.openSettingsWindow()
             }
@@ -1044,5 +1096,19 @@ private struct ResizeImageMenuButton: View {
             viewModel.requestResizeImage()
         }
         .disabled(viewModel.document.baseImage == nil)
+    }
+}
+
+private struct CaptureBarMenuButton: View {
+    @ObservedObject var appDelegate: AppDelegate
+
+    var body: some View {
+        Button(appDelegate.isCaptureBarVisible ? "플로팅 바 숨기기" : "플로팅 바 표시") {
+            if appDelegate.isCaptureBarVisible {
+                appDelegate.hideCaptureBar()
+            } else {
+                appDelegate.showCaptureBar()
+            }
+        }
     }
 }

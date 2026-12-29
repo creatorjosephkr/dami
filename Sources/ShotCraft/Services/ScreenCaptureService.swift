@@ -72,6 +72,7 @@ enum ScreenCaptureService {
         bundleID: String,
         title: String,
         frame: CGRect,
+        displaySizes: [CGSize],
         excludingBundleID: String?
     ) -> Bool {
         guard frame.width > 60, frame.height > 40 else { return false }
@@ -95,6 +96,20 @@ enum ScreenCaptureService {
         if bundleID == "com.apple.controlcenter" && frame.height <= 44 {
             return false
         }
+        let isSystemNotificationOverlay =
+            bundleID == "com.apple.notificationcenterui"
+            || bundleID == "com.apple.usernotificationui"
+            || bundleID == "com.apple.UserNotificationCenter"
+            || appName == "Notification Center"
+            || appName == "알림 센터"
+        if isSystemNotificationOverlay {
+            let isFullScreenOverlay = displaySizes.contains { size in
+                frame.width >= size.width * 0.9 && frame.height >= size.height * 0.9
+            }
+            if isFullScreenOverlay {
+                return false
+            }
+        }
         if appName.isEmpty && title.isEmpty {
             return false
         }
@@ -111,6 +126,7 @@ enum ScreenCaptureService {
         let content = try await shareableContent(onScreenWindowsOnly: false)
         let currentPID = ProcessInfo.processInfo.processIdentifier
         let maxCapturableLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        let displaySizes = content.displays.map(\.frame.size)
 
         // Build front-to-back z-order, alpha, layer & bounds metadata from WindowServer
         let cgList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -183,6 +199,7 @@ enum ScreenCaptureService {
                 bundleID: bundleID,
                 title: title,
                 frame: frame,
+                displaySizes: displaySizes,
                 excludingBundleID: excludingBundleID
             ) else {
                 return nil
@@ -221,6 +238,7 @@ enum ScreenCaptureService {
                 bundleID: bundleID,
                 title: meta.title,
                 frame: meta.bounds,
+                displaySizes: displaySizes,
                 excludingBundleID: excludingBundleID
             ) else {
                 continue

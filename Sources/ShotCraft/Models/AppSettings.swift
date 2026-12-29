@@ -1,5 +1,21 @@
 import Foundation
 
+enum FloatingBarLaunchMode: String, Codable, CaseIterable, Identifiable {
+    case expanded
+    case collapsed
+    case hidden
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .expanded: return "펼치기"
+        case .collapsed: return "닫기"
+        case .hidden: return "숨기기"
+        }
+    }
+}
+
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
@@ -52,6 +68,8 @@ final class AppSettings: ObservableObject {
         var floatingBarPinnedX: Double? = nil
         var floatingBarPinnedY: Double? = nil
         var floatingBarPinnedExpanded: Bool = true
+        var launchAtLogin: Bool = false
+        var floatingBarLaunchMode: FloatingBarLaunchMode = .expanded
         var favoriteColors: [CodableColor] = defaultFavoriteColors
         var watermark: WatermarkConfig = .default
         var defaultStampSize: Double = 44
@@ -84,6 +102,8 @@ final class AppSettings: ObservableObject {
             floatingBarPinnedX = try c.decodeIfPresent(Double.self, forKey: .floatingBarPinnedX)
             floatingBarPinnedY = try c.decodeIfPresent(Double.self, forKey: .floatingBarPinnedY)
             floatingBarPinnedExpanded = try c.decodeIfPresent(Bool.self, forKey: .floatingBarPinnedExpanded) ?? true
+            launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
+            floatingBarLaunchMode = try c.decodeIfPresent(FloatingBarLaunchMode.self, forKey: .floatingBarLaunchMode) ?? .expanded
             favoriteColors = try c.decodeIfPresent([CodableColor].self, forKey: .favoriteColors) ?? Self.defaultFavoriteColors
             watermark = try c.decodeIfPresent(WatermarkConfig.self, forKey: .watermark) ?? .default
             defaultStampSize = try c.decodeIfPresent(Double.self, forKey: .defaultStampSize) ?? 44

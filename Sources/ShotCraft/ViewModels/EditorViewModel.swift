@@ -2683,6 +2683,14 @@ final class EditorViewModel: ObservableObject {
         ExportService.saveWithPanel(document: document, settings: settings, preferredFormat: format)
     }
 
+    func printDocument() {
+        guard hasContent else {
+            showStatus("인쇄할 이미지가 없습니다.")
+            return
+        }
+        ExportService.printDocument(document: document, settings: settings)
+    }
+
     @discardableResult
     func saveSelectedLayersAsPNG() -> Bool {
         guard !selectedLayerIDs.isEmpty else {

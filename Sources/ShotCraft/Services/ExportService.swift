@@ -168,4 +168,40 @@ enum ExportService {
         }
         try? data.write(to: targetURL, options: .atomic)
     }
+
+    @MainActor
+    static func printDocument(document: CanvasDocument, settings: AppSettings) {
+        let rendered = CanvasRenderer.renderDocument(
+            document,
+            watermark: settings.model.watermark,
+            scale: 1.0,
+            includeWatermark: true,
+            backgroundColor: .white
+        )
+        let imageSize = rendered.size
+        guard imageSize.width > 0, imageSize.height > 0 else { return }
+
+        let imageView = NSImageView(frame: NSRect(origin: .zero, size: imageSize))
+        imageView.image = rendered
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.imageAlignment = .alignCenter
+
+        let printInfo = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
+        printInfo.horizontalPagination = .fit
+        printInfo.verticalPagination = .fit
+        printInfo.isHorizontallyCentered = true
+        printInfo.isVerticallyCentered = true
+        if imageSize.width > imageSize.height {
+            printInfo.orientation = .landscape
+        } else {
+            printInfo.orientation = .portrait
+        }
+
+        let printOperation = NSPrintOperation(view: imageView, printInfo: printInfo)
+        printOperation.showsPrintPanel = true
+        printOperation.showsProgressPanel = true
+        printOperation.printPanel.options.formUnion([.showsOrientation, .showsPaperSize, .showsScaling])
+        printOperation.jobTitle = settings.generateFilename(ext: "")
+        printOperation.run()
+    }
 }

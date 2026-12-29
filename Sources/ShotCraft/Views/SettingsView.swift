@@ -37,6 +37,15 @@ struct SettingsView: View {
                 .controlSize(.large)
 
                 Button {
+                    if let error = LoginItemService.setEnabled(draftModel.launchAtLogin) {
+                        draftModel.launchAtLogin = LoginItemService.isEnabled
+                        let alert = NSAlert()
+                        alert.alertStyle = .warning
+                        alert.messageText = "자동 실행 설정 변경 실패"
+                        alert.informativeText = error.localizedDescription
+                        alert.addButton(withTitle: "확인")
+                        alert.runModal()
+                    }
                     settings.model = draftModel
                     settings.floatingBarPreview = nil
                     applyThemeToAllWindows(draftModel.appTheme)
@@ -60,6 +69,7 @@ struct SettingsView: View {
         .tint(theme.accent)
         .onAppear {
             draftModel = settings.model
+            draftModel.launchAtLogin = LoginItemService.isEnabled
             syncFloatingBarPreview()
         }
         .onDisappear {
@@ -107,6 +117,19 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+            }
+
+            Section("시스템 시작") {
+                Toggle("시스템 시작 시 자동 실행", isOn: $draftModel.launchAtLogin)
+                Picker("자동 실행 시 플로팅 바", selection: $draftModel.floatingBarLaunchMode) {
+                    ForEach(FloatingBarLaunchMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text("앱이 시작될 때 플로팅 바의 기본 표시 상태를 선택합니다.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             Section("플로팅 바") {

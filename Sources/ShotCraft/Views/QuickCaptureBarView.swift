@@ -7,6 +7,7 @@ final class FloatingBarState: ObservableObject {
     @Published var isPinned: Bool
     var onToggleRequested: (() -> Void)?
     var onPinToggleRequested: (() -> Void)?
+    var onHideRequested: (() -> Void)?
     var onCardSizeChanged: ((CGSize) -> Void)?
     var onUserDragged: (() -> Void)?
     var onUserDragEnded: (() -> Void)?
@@ -27,7 +28,7 @@ struct QuickCaptureBarView: View {
     let onOpenSettings: () -> Void
 
     private var isExpanded: Bool { barState.isExpanded }
-    private var showPinButton: Bool { isHoveringBar || barState.isPinned }
+    private var showControlButtons: Bool { isHoveringBar }
 
     private var theme: AppThemePalette { .current(settings.model.appTheme) }
     private var barBackgroundOpacity: Double {
@@ -246,7 +247,7 @@ struct QuickCaptureBarView: View {
                 theme.barBackground
                     .opacity(barBackgroundOpacity)
                 WindowDragArea(
-                    excludedTopLeftSize: showPinButton ? CGSize(width: 22, height: 22) : .zero,
+                    excludedTopLeftSize: showControlButtons ? CGSize(width: 44, height: 22) : .zero,
                     onDragged: {
                         barState.onUserDragged?()
                     },
@@ -268,9 +269,12 @@ struct QuickCaptureBarView: View {
             }
         )
         .overlay(alignment: .topLeading) {
-            pinLockButton
-                .padding(.top, 2)
-                .padding(.leading, 2)
+            HStack(spacing: 3) {
+                pinLockButton
+                hideBarButton
+            }
+            .padding(.top, 2)
+            .padding(.leading, 2)
         }
         .overlay(
             FloatingBarHoverTracker { hovering in
@@ -310,7 +314,7 @@ struct QuickCaptureBarView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(theme.secondaryText)
             WindowDragArea(
-                excludedTopLeftSize: showPinButton ? CGSize(width: 16, height: 14) : .zero,
+                excludedTopLeftSize: showControlButtons ? CGSize(width: 38, height: 14) : .zero,
                 onHoverChanged: { hovering in
                     if hovering {
                         FloatingBarTooltipController.shared.show(
@@ -373,11 +377,37 @@ struct QuickCaptureBarView: View {
             barState.isPinned ? "플로팅 바 화면 고정 해제" : "현재 위치와 상태로 플로팅 바 고정",
             id: "pinBar"
         )
-        .opacity(showPinButton ? (isHoveringBar ? 1.0 : 0.88) : 0.0)
-        .scaleEffect(showPinButton ? 1.0 : 0.75)
-        .allowsHitTesting(showPinButton)
-        .animation(.easeOut(duration: 0.15), value: showPinButton)
-        .animation(.easeOut(duration: 0.15), value: isHoveringBar)
+        .opacity(showControlButtons ? 1.0 : 0.0)
+        .scaleEffect(showControlButtons ? 1.0 : 0.85)
+        .allowsHitTesting(showControlButtons)
+        .animation(.easeInOut(duration: 0.22), value: showControlButtons)
+    }
+
+    private var hideBarButton: some View {
+        Button {
+            FloatingBarTooltipController.shared.hideAll()
+            barState.onHideRequested?()
+        } label: {
+            Image(systemName: "eye.slash")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundColor(theme.primaryText)
+                .frame(width: 18, height: 18)
+                .background(
+                    Circle()
+                        .fill(opaqueButtonBackground)
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(theme.border, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 1)
+        }
+        .buttonStyle(.plain)
+        .floatingBarTooltip("플로팅 바 숨기기", id: "hideBar")
+        .opacity(showControlButtons ? 1.0 : 0.0)
+        .scaleEffect(showControlButtons ? 1.0 : 0.85)
+        .allowsHitTesting(showControlButtons)
+        .animation(.easeInOut(duration: 0.22), value: showControlButtons)
     }
 
     private var collapseToggleButton: some View {
