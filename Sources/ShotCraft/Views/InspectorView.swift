@@ -1922,6 +1922,126 @@ private struct EmbeddedFontPickerButton: View {
 }
 
 /// Compact single-line Inspector slider row:
+/// Single-line right-aligned numeric NSTextField wrapper that avoids macOS SwiftUI
+/// plain TextField blank/clipped rendering bugs after pressing Enter.
+private struct NumericInputField: NSViewRepresentable {
+    let value: Double
+    let range: ClosedRange<Double>
+    let isFractional: Bool
+    let textColor: NSColor
+    let onCommit: (Double) -> Void
+    let onFocusChange: (Bool) -> Void
+
+    private var formattedValue: String {
+        Self.format(value, isFractional: isFractional)
+    }
+
+    private static func format(_ v: Double, isFractional: Bool) -> String {
+        isFractional ? String(format: "%.2f", v) : String(format: "%.0f", v)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.delegate = context.coordinator
+        field.isEditable = true
+        field.isSelectable = true
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.backgroundColor = .clear
+        field.focusRingType = .none
+        field.alignment = .right
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
+        field.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        field.textColor = textColor
+        field.stringValue = formattedValue
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        nsView.textColor = textColor
+        if !context.coordinator.isEditing {
+            let formatted = formattedValue
+            if nsView.stringValue != formatted {
+                nsView.stringValue = formatted
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: NumericInputField
+        var isEditing = false
+
+        init(parent: NumericInputField) {
+            self.parent = parent
+        }
+
+        private func commit(from field: NSTextField) -> String {
+            let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let parsed = Double(trimmed) else {
+                let fallback = NumericInputField.format(parent.value, isFractional: parent.isFractional)
+                field.stringValue = fallback
+                return fallback
+            }
+            let raw = parent.isFractional ? parsed : parsed.rounded()
+            let clamped = min(parent.range.upperBound, max(parent.range.lowerBound, raw))
+            let formatted = NumericInputField.format(clamped, isFractional: parent.isFractional)
+            parent.onCommit(clamped)
+            field.stringValue = formatted
+            return formatted
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            isEditing = true
+            parent.onFocusChange(true)
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            if isEditing {
+                isEditing = false
+                _ = commit(from: field)
+                parent.onFocusChange(false)
+            }
+            // Ensure the cell redraws cleanly without a stale scroll offset.
+            field.needsDisplay = true
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard let field = control as? NSTextField else { return false }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                isEditing = false
+                let formatted = commit(from: field)
+                parent.onFocusChange(false)
+                field.window?.makeFirstResponder(nil)
+                field.stringValue = formatted
+                field.needsDisplay = true
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                isEditing = false
+                let fallback = NumericInputField.format(parent.value, isFractional: parent.isFractional)
+                field.stringValue = fallback
+                parent.onFocusChange(false)
+                field.window?.makeFirstResponder(nil)
+                field.needsDisplay = true
+                return true
+            }
+            return false
+        }
+    }
+}
+
 /// [Label]  [=== slim track ===]  [editable numeric field]
 /// - Supports clearing the text field completely and typing a value directly.
 /// - Commits on Enter (Return).
@@ -1932,28 +2052,12 @@ private struct CompactSliderRow: View {
     let onChange: (Double) -> Void
 
     @ObservedObject private var settings = AppSettings.shared
-    @State private var textValue: String = ""
-    @FocusState private var isEditing: Bool
+    @State private var isEditing: Bool = false
 
     private var theme: AppThemePalette { .current(settings.model.appTheme) }
 
     private var isFractional: Bool {
         range.upperBound <= 1.5
-    }
-
-    private func formatted(_ v: Double) -> String {
-        isFractional ? String(format: "%.2f", v) : String(format: "%.0f", v)
-    }
-
-    private func commitText() {
-        let trimmed = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let parsed = Double(trimmed) else {
-            textValue = formatted(value)
-            return
-        }
-        let clamped = min(range.upperBound, max(range.lowerBound, parsed))
-        onChange(clamped)
-        textValue = formatted(clamped)
     }
 
     var body: some View {
@@ -1997,43 +2101,28 @@ private struct CompactSliderRow: View {
                             let newVal = range.lowerBound + t * span
                             let rounded = isFractional ? (newVal * 100).rounded() / 100 : newVal.rounded()
                             onChange(rounded)
-                            textValue = formatted(rounded)
                         }
                 )
             }
             .frame(height: 18)
 
-            TextField("", text: $textValue)
-                .font(.caption.monospacedDigit())
-                .multilineTextAlignment(.trailing)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
-                .frame(width: 44)
-                .background(theme.surfaceBackground)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .stroke(isEditing ? theme.accent : theme.border, lineWidth: 1)
-                )
-                .cornerRadius(4)
-                .focused($isEditing)
-                .onSubmit {
-                    commitText()
-                    isEditing = false
-                }
-                .onChange(of: isEditing) { _, focused in
-                    if !focused {
-                        commitText()
-                    }
-                }
-                .onAppear {
-                    textValue = formatted(value)
-                }
-                .onChange(of: value) { _, newValue in
-                    if !isEditing {
-                        textValue = formatted(newValue)
-                    }
-                }
+            NumericInputField(
+                value: value,
+                range: range,
+                isFractional: isFractional,
+                textColor: NSColor(theme.primaryText),
+                onCommit: onChange,
+                onFocusChange: { isEditing = $0 }
+            )
+            .frame(width: 34, height: 15)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 3)
+            .background(theme.surfaceBackground)
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(isEditing ? theme.accent : theme.border, lineWidth: 1)
+            )
+            .cornerRadius(4)
         }
         .frame(height: 22)
     }
@@ -2049,25 +2138,9 @@ private struct CanvasDimensionField: View {
     let onCommit: (Double) -> Void
 
     @ObservedObject private var settings = AppSettings.shared
-    @State private var textValue: String = ""
-    @FocusState private var isEditing: Bool
+    @State private var isEditing: Bool = false
 
     private var theme: AppThemePalette { .current(settings.model.appTheme) }
-
-    private func formatted(_ v: Double) -> String {
-        String(format: "%.0f", v)
-    }
-
-    private func commit() {
-        let trimmed = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let parsed = Double(trimmed) else {
-            textValue = formatted(value)
-            return
-        }
-        let clamped = min(maxValue, max(minValue, parsed.rounded()))
-        onCommit(clamped)
-        textValue = formatted(clamped)
-    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -2075,22 +2148,15 @@ private struct CanvasDimensionField: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             HStack(spacing: 2) {
-                TextField("", text: $textValue)
-                    .font(.caption.monospacedDigit())
-                    .multilineTextAlignment(.trailing)
-                    .textFieldStyle(.plain)
-                    .focused($isEditing)
-                    .onSubmit {
-                        commit()
-                        isEditing = false
-                    }
-                    .onChange(of: isEditing) { _, focused in
-                        if !focused { commit() }
-                    }
-                    .onAppear { textValue = formatted(value) }
-                    .onChange(of: value) { _, newValue in
-                        if !isEditing { textValue = formatted(newValue) }
-                    }
+                NumericInputField(
+                    value: value,
+                    range: minValue...maxValue,
+                    isFractional: false,
+                    textColor: NSColor(theme.primaryText),
+                    onCommit: onCommit,
+                    onFocusChange: { isEditing = $0 }
+                )
+                .frame(height: 15)
                 if !unitSuffix.isEmpty {
                     Text(unitSuffix)
                         .font(.caption2)

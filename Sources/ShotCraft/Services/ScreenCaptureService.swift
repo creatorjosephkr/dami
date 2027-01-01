@@ -27,6 +27,8 @@ struct CapturedWindowInfo: Identifiable {
     let title: String
     let appName: String
     let frame: CGRect
+    var isDetectedModal: Bool = false
+    var cornerRadius: CGFloat = 0
 }
 
 enum ScreenCaptureService {

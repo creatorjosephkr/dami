@@ -11,6 +11,9 @@ final class GlobalHotKeyManager {
     }
 
     var onAction: ((Action) -> Void)?
+    private var escapeHandler: (() -> Void)?
+    private var escapeHotKeyRef: EventHotKeyRef?
+    private let escapeHotKeyIDValue: UInt32 = 99
 
     private var eventHandlerRef: EventHandlerRef?
     private var hotKeyRefs: [EventHotKeyRef?] = []
@@ -29,12 +32,40 @@ final class GlobalHotKeyManager {
     }
 
     func unregisterAll() {
+        unregisterEscapeHotKey()
         for ref in hotKeyRefs {
             if let ref {
                 UnregisterEventHotKey(ref)
             }
         }
         hotKeyRefs.removeAll()
+    }
+
+    func registerEscapeHotKey(handler: @escaping () -> Void) {
+        unregisterEscapeHotKey()
+        installEventHandlerIfNeeded()
+        escapeHandler = handler
+        var hotKeyRef: EventHotKeyRef?
+        let hotKeyID = EventHotKeyID(signature: signature, id: escapeHotKeyIDValue)
+        let status = RegisterEventHotKey(
+            UInt32(kVK_Escape),
+            0,
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &hotKeyRef
+        )
+        if status == noErr, let hotKeyRef {
+            escapeHotKeyRef = hotKeyRef
+        }
+    }
+
+    func unregisterEscapeHotKey() {
+        escapeHandler = nil
+        if let ref = escapeHotKeyRef {
+            UnregisterEventHotKey(ref)
+            escapeHotKeyRef = nil
+        }
     }
 
     private func installEventHandlerIfNeeded() {
@@ -63,8 +94,18 @@ final class GlobalHotKeyManager {
                 guard status == noErr else { return status }
 
                 let manager = Unmanaged<GlobalHotKeyManager>.fromOpaque(userData).takeUnretainedValue()
-                guard hotKeyID.signature == manager.signature,
-                      let action = Action(rawValue: hotKeyID.id) else {
+                guard hotKeyID.signature == manager.signature else {
+                    return noErr
+                }
+
+                if hotKeyID.id == manager.escapeHotKeyIDValue {
+                    DispatchQueue.main.async {
+                        manager.escapeHandler?()
+                    }
+                    return noErr
+                }
+
+                guard let action = Action(rawValue: hotKeyID.id) else {
                     return noErr
                 }
 

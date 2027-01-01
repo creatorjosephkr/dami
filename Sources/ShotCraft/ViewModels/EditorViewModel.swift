@@ -915,7 +915,7 @@ final class EditorViewModel: ObservableObject {
 
                 self.overlayCoordinator?.cancelActiveCapture()
                 self.overlayCoordinator = CaptureOverlayCoordinator()
-                self.overlayCoordinator?.beginWindowCapture(windows: windows, frozenImages: frozenMap) { [weak self] selected in
+                self.overlayCoordinator?.beginWindowCapture(windows: windows, displays: displays, frozenImages: frozenMap) { [weak self] selected in
                     guard let self else { return }
                     self.overlayCoordinator = nil
                     guard let selected else {
@@ -932,6 +932,21 @@ final class EditorViewModel: ObservableObject {
                             }
                             self.applyCapturedImage(cropped, isWindow: true, isRegion: false, append: append)
                             return true
+                        }
+
+                        if selected.isDetectedModal {
+                            guard let display = ScreenCaptureService.bestMatchingDisplay(for: selected.frame, in: displays),
+                                  let frozen = frozenMap[display.displayID],
+                                  let cropped = try? ScreenCaptureService.cropRegion(selected.frame, from: frozen, on: display) else {
+                                self.restoreEditorWindowAfterCaptureIfNeeded()
+                                self.showStatus(CaptureError.captureFailed("모달 영역을 가져올 수 없습니다.").localizedDescription)
+                                return
+                            }
+                            let finalImage = selected.cornerRadius > 0
+                                ? ModalRegionDetector.applyRoundedMask(to: cropped, cornerRadius: selected.cornerRadius)
+                                : cropped
+                            self.applyCapturedImage(finalImage, isWindow: true, isRegion: false, append: append)
+                            return
                         }
 
                         // Floating/system windows (windowLayer != 0, e.g. Gatekeeper alerts, Character Viewer, Control Center)

@@ -1,4 +1,5 @@
 import AppKit
+import ScreenCaptureKit
 import SwiftUI
 
 final class CaptureOverlayCoordinator {
@@ -158,6 +159,7 @@ final class CaptureOverlayCoordinator {
 
     func beginWindowCapture(
         windows list: [CapturedWindowInfo],
+        displays: [SCDisplay] = [],
         delaySeconds: Int = 0,
         frozenImages: [CGDirectDisplayID: NSImage] = [:],
         completion: @escaping (CapturedWindowInfo?) -> Void
@@ -179,6 +181,8 @@ final class CaptureOverlayCoordinator {
             let overlay = WindowPickerOverlayWindow(
                 screen: screen,
                 windows: list,
+                displays: displays,
+                frozenImages: frozenImages,
                 delaySeconds: delaySeconds,
                 frozenImage: frozen
             ) { [weak self] info in
@@ -211,6 +215,10 @@ final class CaptureOverlayCoordinator {
 
     private func installEscapeMonitors(cancelOnResignActive: Bool = false) {
         removeEscapeMonitors()
+        // Carbon global ESC hotkey works even without Accessibility permission and without activating the app.
+        GlobalHotKeyManager.shared.registerEscapeHotKey { [weak self] in
+            self?.cancelActiveCapture()
+        }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // ESC
                 self?.cancelActiveCapture()
@@ -237,6 +245,7 @@ final class CaptureOverlayCoordinator {
     }
 
     private func removeEscapeMonitors() {
+        GlobalHotKeyManager.shared.unregisterEscapeHotKey()
         if let monitor = localKeyMonitor {
             NSEvent.removeMonitor(monitor)
             localKeyMonitor = nil
@@ -457,6 +466,8 @@ private final class WindowPickerOverlayWindow: OverlayBaseWindow {
     init(
         screen: NSScreen,
         windows: [CapturedWindowInfo],
+        displays: [SCDisplay] = [],
+        frozenImages: [CGDirectDisplayID: NSImage] = [:],
         delaySeconds: Int = 0,
         frozenImage: NSImage? = nil,
         onFinish: @escaping (CapturedWindowInfo?) -> Void
@@ -466,6 +477,8 @@ private final class WindowPickerOverlayWindow: OverlayBaseWindow {
             frame: NSRect(origin: .zero, size: screen.frame.size),
             screen: screen,
             windows: windows,
+            displays: displays,
+            frozenImages: frozenImages,
             delaySeconds: delaySeconds,
             frozenImage: frozenImage,
             onFinish: onFinish
@@ -477,28 +490,58 @@ private final class WindowPickerOverlayWindow: OverlayBaseWindow {
 private final class WindowPickerView: NSView {
     private let screenRef: NSScreen
     private let windows: [CapturedWindowInfo]
+    private let displays: [SCDisplay]
+    private let frozenImages: [CGDirectDisplayID: NSImage]
     private let delaySeconds: Int
     private let frozenImage: NSImage?
     private let onFinish: (CapturedWindowInfo?) -> Void
     private var hoveredWindow: CapturedWindowInfo?
+    private var hoveredModal: DetectedModal?
+    private var lastCGPoint: CGPoint?
+    private var modalCache: [CGWindowID: [DetectedModal]] = [:]
+    private var pendingDetections = Set<CGWindowID>()
+    private var localFlagsMonitor: Any?
+    private var globalFlagsMonitor: Any?
 
     init(
         frame: NSRect,
         screen: NSScreen,
         windows: [CapturedWindowInfo],
+        displays: [SCDisplay] = [],
+        frozenImages: [CGDirectDisplayID: NSImage] = [:],
         delaySeconds: Int = 0,
         frozenImage: NSImage? = nil,
         onFinish: @escaping (CapturedWindowInfo?) -> Void
     ) {
         self.screenRef = screen
         self.windows = windows
+        self.displays = displays
+        self.frozenImages = frozenImages
         self.delaySeconds = delaySeconds
         self.frozenImage = frozenImage
         self.onFinish = onFinish
         super.init(frame: frame)
+        installFlagsMonitors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let m = localFlagsMonitor { NSEvent.removeMonitor(m) }
+        if let m = globalFlagsMonitor { NSEvent.removeMonitor(m) }
+    }
+
+    private func installFlagsMonitors() {
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.updateHoverForCurrentPoint(optionPressed: event.modifierFlags.contains(.option))
+            return event
+        }
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            DispatchQueue.main.async { [weak self] in
+                self?.updateHoverForCurrentPoint(optionPressed: event.modifierFlags.contains(.option))
+            }
+        }
+    }
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -535,12 +578,69 @@ private final class WindowPickerView: NSView {
         return CGPoint(x: gx, y: gy)
     }
 
+    private func scheduleModalDetectionIfNeeded(for window: CapturedWindowInfo) {
+        guard modalCache[window.id] == nil,
+              !pendingDetections.contains(window.id),
+              !displays.isEmpty,
+              let display = ScreenCaptureService.bestMatchingDisplay(for: window.frame, in: displays),
+              let snapshot = frozenImages[display.displayID] else {
+            return
+        }
+
+        // Use the exact intersection with display.frame so coordinates never shift on partially off-screen windows.
+        let clippedFrame = window.frame.intersection(display.frame)
+        guard !clippedFrame.isNull, clippedFrame.width > 120, clippedFrame.height > 90,
+              let cropped = try? ScreenCaptureService.cropRegion(clippedFrame, from: snapshot, on: display),
+              let cgCrop = cropped.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return
+        }
+
+        let windowID = window.id
+        pendingDetections.insert(windowID)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let detected = ModalRegionDetector.detectModals(in: clippedFrame, windowImage: cgCrop)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pendingDetections.remove(windowID)
+                self.modalCache[windowID] = detected
+                if self.hoveredWindow?.id == windowID {
+                    self.updateHoverForCurrentPoint(optionPressed: NSEvent.modifierFlags.contains(.option))
+                }
+            }
+        }
+    }
+
+    private func updateHoverForCurrentPoint(optionPressed: Bool) {
+        guard let cgPt = lastCGPoint, let hovered = hoveredWindow else {
+            hoveredModal = nil
+            needsDisplay = true
+            return
+        }
+        if optionPressed {
+            hoveredModal = nil
+            needsDisplay = true
+            return
+        }
+        if let modals = modalCache[hovered.id] {
+            hoveredModal = ModalRegionDetector.bestModal(containing: cgPt, in: modals)
+        } else {
+            hoveredModal = nil
+        }
+        needsDisplay = true
+    }
+
     override func mouseMoved(with event: NSEvent) {
         CaptureOverlayCoordinator.cameraCursor.set()
         let local = convert(event.locationInWindow, from: nil)
         let cgPt = convertToCGPoint(local)
-        hoveredWindow = windows.first { $0.frame.contains(cgPt) }
-        needsDisplay = true
+        lastCGPoint = cgPt
+        let hit = windows.first { $0.frame.contains(cgPt) }
+        hoveredWindow = hit
+        if let hit {
+            scheduleModalDetectionIfNeeded(for: hit)
+        }
+        updateHoverForCurrentPoint(optionPressed: event.modifierFlags.contains(.option))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -551,28 +651,54 @@ private final class WindowPickerView: NSView {
         bounds.fill()
 
         if let hovered = hoveredWindow {
-            let localRect = convertToLocalRect(hovered.frame)
-            let path = NSBezierPath(roundedRect: localRect, xRadius: 10, yRadius: 10)
+            let isModal = (hoveredModal != nil)
+            let targetFrame = hoveredModal?.rect ?? hovered.frame
+            let highlightRadius = isModal ? (hoveredModal?.cornerRadius ?? 0) : 10
+            let localRect = convertToLocalRect(targetFrame)
+            let path = NSBezierPath(roundedRect: localRect, xRadius: highlightRadius, yRadius: highlightRadius)
             if let frozenImage {
                 NSGraphicsContext.saveGraphicsState()
                 path.addClip()
                 frozenImage.draw(in: bounds, from: .zero, operation: .copy, fraction: 1.0)
                 NSGraphicsContext.restoreGraphicsState()
             }
-            NSColor.systemBlue.withAlphaComponent(0.18).setFill()
+            let accentColor: NSColor = isModal ? .systemPurple : .systemBlue
+            accentColor.withAlphaComponent(0.16).setFill()
             path.fill()
-            NSColor.systemBlue.setStroke()
+            accentColor.setStroke()
             path.lineWidth = 3
             path.stroke()
 
-            let title = "\(hovered.appName) — \(hovered.title)" as NSString
+            let titleText: String
+            if isModal {
+                let displayScale: CGFloat = {
+                    if let num = screenRef.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                        return ScreenCaptureService.displayScaleFactor(for: CGDirectDisplayID(num.uint32Value))
+                    }
+                    return screenRef.backingScaleFactor
+                }()
+                let pxW = Int((targetFrame.width * displayScale).rounded())
+                let pxH = Int((targetFrame.height * displayScale).rounded())
+                titleText = "모달 · \(pxW) × \(pxH) px · ⌥ 전체 창"
+            } else {
+                titleText = "\(hovered.appName) — \(hovered.title)"
+            }
+            let title = titleText as NSString
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
                 .foregroundColor: NSColor.white
             ]
             let size = title.size(withAttributes: attrs)
-            let badge = NSRect(x: max(12, localRect.midX - size.width / 2 - 12), y: max(12, localRect.midY - size.height / 2 - 6), width: size.width + 24, height: size.height + 12)
-            NSColor.black.withAlphaComponent(0.75).setFill()
+            let badgeY: CGFloat = isModal
+                ? min(bounds.height - size.height - 16, localRect.maxY + 10)
+                : max(12, localRect.midY - size.height / 2 - 6)
+            let badge = NSRect(
+                x: max(12, min(bounds.width - size.width - 36, localRect.midX - size.width / 2 - 12)),
+                y: badgeY,
+                width: size.width + 24,
+                height: size.height + 12
+            )
+            NSColor.black.withAlphaComponent(0.78).setFill()
             NSBezierPath(roundedRect: badge, xRadius: 8, yRadius: 8).fill()
             title.draw(at: NSPoint(x: badge.minX + 12, y: badge.minY + 6), withAttributes: attrs)
         }
@@ -599,7 +725,27 @@ private final class WindowPickerView: NSView {
     override func mouseDown(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
         let cgPt = convertToCGPoint(local)
-        let target = hoveredWindow ?? windows.first { $0.frame.contains(cgPt) }
+        guard let target = hoveredWindow ?? windows.first(where: { $0.frame.contains(cgPt) }) else {
+            onFinish(nil)
+            return
+        }
+        let optionPressed = event.modifierFlags.contains(.option)
+        if !optionPressed,
+           let modal = hoveredModal ?? modalCache[target.id].flatMap({ ModalRegionDetector.bestModal(containing: cgPt, in: $0) }) {
+            let modalInfo = CapturedWindowInfo(
+                id: target.id,
+                scWindow: nil,
+                ownerPID: target.ownerPID,
+                windowLayer: target.windowLayer,
+                title: "\(target.title) (모달)",
+                appName: target.appName,
+                frame: modal.rect,
+                isDetectedModal: true,
+                cornerRadius: modal.cornerRadius
+            )
+            onFinish(modalInfo)
+            return
+        }
         onFinish(target)
     }
 

@@ -61,7 +61,7 @@ struct SettingsView: View {
             }
             .padding(.top, 2)
         }
-        .frame(width: 520, height: 610)
+        .frame(width: 580, height: 760)
         .padding()
         .background(theme.windowBackground)
         .background(AccentScrollApplier(accentColor: theme.accent))
